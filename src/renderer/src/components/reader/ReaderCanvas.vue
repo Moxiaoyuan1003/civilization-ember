@@ -13,6 +13,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReaderStore } from '@/stores/reader'
 import { Highlighter, PenLine, X } from 'lucide-vue-next'
+import PdfPageView from './PdfPageView.vue'
 
 const store = useReaderStore()
 
@@ -146,8 +147,32 @@ watch(
     @mouseup="onMouseUp"
     @scroll.passive="onScroll"
   >
+    <!-- PDF 逐页渲染（第 11 期）：画布保版式 + 透明文字层选字 -->
+    <template v-if="store.pdfMode">
+      <!-- 翻页模式：只画当前页 -->
+      <article v-if="store.mode === 'page'" class="canvas__page canvas__page--pdf">
+        <div v-if="store.chapter" class="canvas__chapter">{{ store.chapter }}</div>
+        <PdfPageView :hash="store.carrier?.objectHash ?? ''" :page-no="store.currentPage" />
+        <div class="canvas__folio">— {{ store.currentPage }} / {{ store.totalPages }} —</div>
+      </article>
+
+      <!-- 滚动模式：连续画所有页 -->
+      <template v-else>
+        <article
+          v-for="n in store.pdfPages"
+          :key="n"
+          :data-page="n"
+          class="canvas__page canvas__page--flow canvas__page--pdf"
+        >
+          <PdfPageView :hash="store.carrier?.objectHash ?? ''" :page-no="n" />
+          <div class="canvas__folio">— {{ n }} / {{ store.totalPages }} —</div>
+        </article>
+      </template>
+    </template>
+
+    <!-- 文本版（txt/md/epub 等）：段落渲染 -->
     <!-- 翻页模式：只渲染当前页 -->
-    <article v-if="store.mode === 'page' && store.page" class="canvas__page">
+    <article v-else-if="store.mode === 'page' && store.page" class="canvas__page">
       <div class="canvas__chapter">{{ store.page.chapter }}</div>
       <p
         v-for="(para, i) in store.page.paragraphs"
@@ -243,6 +268,12 @@ watch(
 .canvas__page--flow {
   padding-bottom: 36px;
   border-bottom: 1px solid var(--border-color);
+}
+
+/* PDF 页：版心更宽，页面自己带白纸底与阴影 */
+.canvas__page--pdf {
+  max-width: 980px;
+  padding: 28px 24px 34px;
 }
 
 .canvas__chapter {

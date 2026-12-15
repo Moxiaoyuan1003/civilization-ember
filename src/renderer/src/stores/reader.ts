@@ -15,6 +15,7 @@ import { useServices } from '@/services'
 import type { BookDoc, Bookmark, ReadingMode } from '@shared/types/book'
 import type { Annotation, User, UserPreferences } from '@shared/types/user'
 import type { Carrier } from '@shared/types/carrier'
+import { pdfPageCount } from '@/lib/pdf'
 
 /** 字号档位（阅读器的"可读性"核心，用户强调阅读功能很重要） */
 export const FONT_SIZES = [15, 16, 17, 18, 20, 22] as const
@@ -82,13 +83,34 @@ export const useReaderStore = defineStore('reader', () => {
   const selectionText = ref('')
   const annotationInput = ref('')
 
+  /**
+   * 这个载体是不是走 PDF 逐页渲染（第 11 期）。
+   *
+   * 判据：格式是 pdf 且对象仓里有原文件（objectHash）。有原文件就能整页渲染，
+   * 哪怕文本解析失败（扫描件没有文字层）也照样能读——只是不能选中文字。
+   */
+  const pdfMode = computed(
+    () => carrier.value?.format === 'pdf' && Boolean(carrier.value.objectHash)
+  )
+
+  /** PDF 真实页数（由 pdfjs 数出来；文本解析失败时也能拿到） */
+  const pdfPages = ref(0)
+
   /** 总页数 */
-  const totalPages = computed(() => doc.value?.pages.length ?? 0)
+  const totalPages = computed(() => {
+    if (pdfMode.value) return pdfPages.value
+    return doc.value?.pages.length ?? 0
+  })
 
   /** 当前页数据 */
-  const page = computed<BookDoc['pages'][number] | null>(
-    () => doc.value?.pages[currentPage.value - 1] ?? null
-  )
+  const page = computed<BookDoc['pages'][number] | null>(() => {
+    if (pdfMode.value) {
+      // PDF 走画布渲染，这里只给上层一个"当前页"的壳（章节名尽量从目录/文本页拿）
+      const fromDoc = doc.value?.pages[currentPage.value - 1]
+      return { pageNo: currentPage.value, chapter: fromDoc?.chapter ?? '', paragraphs: [] }
+    }
+    return doc.value?.pages[currentPage.value - 1] ?? null
+  })
 
   /** 当前章节标题 */
   const chapter = computed(() => page.value?.chapter ?? '')
@@ -118,6 +140,7 @@ export const useReaderStore = defineStore('reader', () => {
     loading.value = true
     error.value = null
     doc.value = null
+    pdfPages.value = 0
     currentPage.value = 1
     bookmarks.value = []
     annotations.value = []
@@ -135,23 +158,40 @@ export const useReaderStore = defineStore('reader', () => {
         error.value = '找不到这个载体'
         return
       }
-      if (!d) {
-        // 书存在但没解析出正文。这里要分清两种完全不同的情况，
-        // 否则用户看到"需要先完成摄取"会去重试，而重试也救不了扫描件：
-        //
-        // ① 解析失败（carrier.status='failed'）= 机器尽力了但读不出来，
-        //    最常见的是扫描版 PDF 没有文字层，要等第 15 期的文字识别。
-        // ② 还没摄取完 = 排队中或刚导入，等一会儿就有。
-        error.value =
-          c.status === 'failed'
-            ? scannedLike(c.format)
-              ? '这本是图片型 PDF（整页没有文字层），需要文字识别才能读——第 15 期接入。原文件已安全存在库里，不会丢。'
-              : '这本书解析失败了。原文件已安全存在库里，等解析器补齐后可以重试。'
-            : '这本书还没有解析出可读正文（摄取可能还在排队，稍等或去管理页看进度）'
-        return
+
+      const isPdf = c.format === 'pdf' && Boolean(c.objectHash)
+      if (isPdf) {
+        // 第 11 期：PDF 走整页渲染。哪怕没有文字层（扫描件）也能读，
+        // 页数直接从 PDF 本身数——不依赖文本解析是否成功。
+        try {
+          pdfPages.value = await pdfPageCount(c.objectHash as string)
+        } catch (e) {
+          error.value =
+            '这本 PDF 打不开：' +
+            (e instanceof Error ? e.message : '文件可能已损坏或格式异常') +
+            '。原文件已安全存在库里，不会丢。'
+          return
+        }
+        doc.value = d
+      } else {
+        if (!d) {
+          // 书存在但没解析出正文。这里要分清两种完全不同的情况，
+          // 否则用户看到"需要先完成摄取"会去重试，而重试也救不了扫描件：
+          //
+          // ① 解析失败（carrier.status='failed'）= 机器尽力了但读不出来，
+          //    最常见的是扫描版 PDF 没有文字层，要等第 15 期的文字识别。
+          // ② 还没摄取完 = 排队中或刚导入，等一会儿就有。
+          error.value =
+            c.status === 'failed'
+              ? scannedLike(c.format)
+                ? '这本是图片型 PDF（整页没有文字层），需要文字识别才能读——第 15 期接入。原文件已安全存在库里，不会丢。'
+                : '这本书解析失败了。原文件已安全存在库里，等解析器补齐后可以重试。'
+              : '这本书还没有解析出可读正文（摄取可能还在排队，稍等或去管理页看进度）'
+          return
+        }
+        doc.value = d
       }
 
-      doc.value = d
       prefs.value = await services.storage.getPreferences(u.id)
 
       // 并行取个人数据：书签 + 标注
@@ -167,7 +207,7 @@ export const useReaderStore = defineStore('reader', () => {
       if (progress) {
         const m = /^P(\d+)$/.exec(progress.position)
         const p = m ? Number(m[1]) : 0
-        if (p >= 1 && p <= d.pages.length) currentPage.value = p
+        if (p >= 1 && p <= totalPages.value) currentPage.value = p
       }
     } catch (e) {
       error.value = e instanceof Error ? e.message : '阅读器加载失败'
@@ -178,7 +218,9 @@ export const useReaderStore = defineStore('reader', () => {
 
   /** 保存阅读进度（防抖后调用） */
   async function persistProgress(): Promise<void> {
-    if (!user.value || !carrier.value || !doc.value) return
+    if (!user.value || !carrier.value) return
+    // PDF 走整页渲染时可能没有文本解析结果（扫描件），不能拿 doc 做门槛
+    if (!doc.value && !pdfMode.value) return
     await services.storage.saveReadingProgress({
       carrierId: carrier.value.id,
       userId: user.value.id,
@@ -330,6 +372,9 @@ export const useReaderStore = defineStore('reader', () => {
     canNext,
     currentBookmark,
     pageAnnotations,
+    // PDF 整页渲染（第 11 期）
+    pdfMode,
+    pdfPages,
     // 动作
     load,
     goPage,
