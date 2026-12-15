@@ -26,6 +26,7 @@ import { IngestRepo, nextStageOf, stagesForType } from '../storage/ingestRepo'
 import { DocumentRepo } from '../storage/documents'
 import { objectFilePath } from '../storage/objects'
 import { indexCarrier } from '../storage/searchIndex'
+import { transcribeFile, saveTranscript, type TranscribeOptions } from './transcribe'
 import { paginateText } from './paginate'
 import { extractPdf } from './pdf'
 import { extractEpub } from './epub'
@@ -37,11 +38,23 @@ const STAGE_IMPLEMENTED: Record<IngestStage, boolean> = {
   queued: true,
   parsing: true, // 第 10 期：TXT/MD/PDF/EPUB/网页全支持
   ocr: false, // 第 15 期
-  transcribing: false, // 第 13 期
+  transcribing: true, // 第 13 期：faster-whisper 侧车
   indexing: true, // 正文驱动的关键词索引（第 12 期升级为倒排 + BM25）
   treeing: false, // 第 16 期（且只做"AI 建议、人确认"）
   done: true,
   failed: true
+}
+
+/**
+ * 转写默认参数（第 13 期先用固定值跑通链路）。
+ * 设置页的「转写引擎」面板目前仍是内存 Mock（未落盘到主进程），
+ * 等设置持久化接入后再由这里读取；先固定成 CPU + small + 自动语言，
+ * 与本机实际能力（GTX 1650 显存不足 → 走 CPU）一致。
+ */
+const DEFAULT_TRANSCRIBE_OPTIONS: TranscribeOptions = {
+  modelSize: 'small',
+  device: 'cpu',
+  language: 'auto'
 }
 
 /** 模拟每一步的耗时（真实解析很快，但让界面进度条有过程感） */
@@ -179,6 +192,14 @@ export class IngestRunner {
         await this.doParse(task, (p) => this.patch(id, { progress: stageProgress(stagesForType(task.carrierType), stage, p) }))
         break
       }
+      case 'transcribing': {
+        // 第 13 期：音视频 → 带时间戳的转写文本（faster-whisper 侧车）。
+        // 进度由侧车 stdout 的 PROGRESS 行驱动，直接折算到整个流水线的进度上。
+        await this.doTranscribe(task, (p) =>
+          this.patch(id, { progress: stageProgress(stagesForType(task.carrierType), stage, p) })
+        )
+        break
+      }
       case 'indexing': {
         // 第 12 期：建立全文倒排索引（中文 bigram + BM25）。
         // 先清掉该载体的旧索引再重建，保证重复摄取/重新解析后结果一致。
@@ -286,14 +307,56 @@ export class IngestRunner {
       return
     }
 
+    /* ---- 音视频：解析阶段只确认原文件在，转写交给 transcribing 阶段 ---- */
+    // 为什么 parsing 不直接转写：流水线里 transcribing 是独立阶段，
+    // 分开才能"解析成功、转写失败"时断点续传，也才能在界面上看到卡在哪一步。
+    if (task.carrierType === 'video' || task.carrierType === 'audio') {
+      onProgress(1)
+      return
+    }
+
     /* ---- 还没接入的格式，如实报错 ---- */
-    throw new Error(
-      `暂不支持解析 ${format || '该'} 格式：${
-        task.carrierType === 'video' || task.carrierType === 'audio'
-          ? '音视频转写在第 13 期接入'
-          : '图片文字识别在第 15 期接入'
-      }（原文件已安全入库存好，不会丢）`
+    throw new Error(`暂不支持解析 ${format || '该'} 格式（原文件已安全入库存好，不会丢）`)
+  }
+
+  /**
+   * 真转写：把音视频原文件交给 Python 侧车（faster-whisper），
+   * 结果写进 transcripts 表，供播放器做字幕/时间轴、供索引按句检索。
+   *
+   * 边界：
+   * - 原文件不在对象仓 → 直接抛错（不假装成功）；
+   * - 转写失败（没装 Python/模型下载失败）→ 抛出，任务标 failed 并如实写原因；
+   * - 转写成功但没识别出任何句子 → 仍写入空转写，但 note 里说明，避免用户以为有内容。
+   */
+  private async doTranscribe(task: IngestTask, onProgress: (p: number) => void): Promise<void> {
+    const row = this.db.get(`SELECT * FROM carriers WHERE id = ?`, [task.carrierId]) as
+      | Record<string, string | number | null>
+      | null
+    if (!row) throw new Error('载体不存在')
+
+    const objectHash = row.object_hash === null ? null : String(row.object_hash)
+    if (!objectHash) throw new Error('这个载体没有原文件（演示数据），无法转写')
+    const filePath = objectFilePath(objectHash)
+    if (!filePath || !existsSync(filePath)) throw new Error('原文件在对象仓里找不到了')
+
+    onProgress(0.02)
+    const transcript = await transcribeFile(filePath, DEFAULT_TRANSCRIBE_OPTIONS, (p) =>
+      onProgress(0.02 + p * 0.96)
     )
+    transcript.carrierId = task.carrierId
+    saveTranscript(this.db, transcript)
+    onProgress(1)
+
+    // 转写规模写进 description，图书馆列表能直接看出"有字幕、多少句"
+    try {
+      const note =
+        transcript.segments.length > 0
+          ? `已转写 ${transcript.segments.length} 句${transcript.language ? `（${transcript.language}）` : ''}`
+          : '转写完成，但没识别出有效语句（可能是纯音乐/静音）'
+      this.db.run(`UPDATE carriers SET description = ? WHERE id = ?`, [note, task.carrierId])
+    } catch (err) {
+      console.error('[ingest] 写转写说明失败：', err)
+    }
   }
 
   /** 把解析结果的规模写进 carriers.description，图书馆列表能直接看出来 */
@@ -390,7 +453,7 @@ const SKIP_NOTE: Record<IngestStage, string> = {
   queued: '排队中',
   parsing: '解析',
   ocr: '文字识别（第 15 期接入）',
-  transcribing: '音视频转写（第 13 期接入）',
+  transcribing: '音视频转写',
   indexing: '建立索引',
   treeing: '自动入树（第 16 期接入）',
   done: '完成',
