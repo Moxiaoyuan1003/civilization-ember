@@ -38,15 +38,36 @@ function jumpTo(location: string): void {
   if (m) store.goPage(Number(m[1]))
 }
 
-onMounted(() => {
-  void store.load(String(route.params.id))
+/**
+ * 深链：从搜索结果 / AI 出处带 ?location=P156 进来时，
+ * 等书加载完直接翻到那一页（第 12 期）。
+ */
+function applyLocation(): void {
+  const m = /^P(\d+)$/.exec(String(route.query.location ?? ''))
+  if (m) store.goPage(Number(m[1]))
+}
+
+onMounted(async () => {
+  await store.load(String(route.params.id))
+  applyLocation()
 })
 
 // 同一页内切换载体（比如从详情页再点另一本）时重新加载
 watch(
   () => route.params.id,
-  (id) => {
-    if (id) void store.load(String(id))
+  async (id) => {
+    if (id) {
+      await store.load(String(id))
+      applyLocation()
+    }
+  }
+)
+
+// 只在 location query 变化时（例如从搜索页再次跳同一本书的另一页）翻页
+watch(
+  () => route.query.location,
+  () => {
+    if (!store.loading) applyLocation()
   }
 )
 

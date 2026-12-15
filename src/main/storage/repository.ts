@@ -26,7 +26,7 @@ import type {
   UserPreferences
 } from '@shared/types/user'
 import type { ChatMessage, Conversation } from '@shared/types/chat'
-import type { Bookmark, DocPage } from '@shared/types/book'
+import type { Bookmark } from '@shared/types/book'
 import { DEFAULT_PREFERENCES } from '@shared/types/user'
 import {
   annotationFromRow,
@@ -46,6 +46,7 @@ import {
   userFromRow,
   type Row
 } from './rowmap'
+import { searchIndex } from './searchIndex'
 
 /** 默认单用户 ID（与一期 seed 一致；二期仍单用户，多用户是纯增量） */
 const LOCAL_USER_ID = 'u-local'
@@ -133,91 +134,16 @@ export class SqliteStorage implements StorageService {
   }
 
   /**
-   * 搜索载体：标题/描述/作者 + 转写正文，返回带命中位置的 SearchHit。
+   * 搜索载体：走自建倒排索引 + BM25（第 12 期）。
    *
-   * 第 8 期只做朴素子串匹配（保功能不退化），
-   * 第 12 期换成倒排索引 + BM25 + 中文 bigram 切分。
+   * 索引由摄取流程的 indexing 阶段建立（见 ingest/runner.ts），
+   * 种子数据的索引在首次建库/老库升级时补建（见 database.ts）。
+   * 这里不再扫全表，直接查索引。
    */
   async searchCarriers(query: string): Promise<SearchHit[]> {
     const q = query.trim()
     if (!q) return []
-    const kw = `%${q.toLowerCase()}%`
-    const hits: SearchHit[] = []
-
-    const carriers = this.db.all(
-      `SELECT * FROM carriers
-       WHERE lower(title) LIKE ? OR lower(coalesce(description,'')) LIKE ?
-          OR lower(coalesce(authors,'')) LIKE ?`,
-      [kw, kw, kw]
-    ) as Row[]
-
-    for (const row of carriers) {
-      const c = carrierFromRow(row)
-      hits.push({
-        carrierId: c.id,
-        location: defaultLocation(c),
-        snippet: c.description ?? c.title,
-        score: 0.9,
-        source: 'fulltext'
-      })
-    }
-
-    // 转写正文命中：定位到具体时间戳
-    const transcripts = this.db.all(`SELECT * FROM transcripts`) as Row[]
-    for (const tRow of transcripts) {
-      const t = transcriptFromRow(tRow)
-      const carrierRow = this.db.get(`SELECT * FROM carriers WHERE id = ?`, [t.carrierId]) as Row | null
-      if (!carrierRow) continue
-      const c = carrierFromRow(carrierRow)
-      for (const seg of t.segments) {
-        if (seg.text.toLowerCase().includes(q.toLowerCase())) {
-          hits.push({
-            carrierId: c.id,
-            location: formatSec(seg.startSec),
-            snippet: seg.text,
-            score: 0.85,
-            source: 'fulltext'
-          })
-          break // 同一载体只报第一条命中的时间段，避免刷屏
-        }
-      }
-    }
-
-    // 正文命中：第 9 期导入的书已经解析进 documents 表了，
-    // 搜不到正文等于"导进来的书只能看不能查"，所以这里顺手把正文也搜了。
-    //
-    // 现在是朴素的子串扫描（把整页正文读出来 `includes`），
-    // 几千页的书会变慢——第 12 期换成 bigram 倒排 + BM25 时这段会被替掉。
-    // 先用能跑的实现占位，比"搜不到自己刚导进去的内容"强。
-    const docs = this.db.all(`SELECT carrier_id, pages FROM documents`) as Row[]
-    for (const dRow of docs) {
-      const carrierId = String(dRow.carrier_id ?? '')
-      const carrierRow = this.db.get(`SELECT * FROM carriers WHERE id = ?`, [carrierId]) as Row | null
-      if (!carrierRow) continue
-      const pages = rowHelpers.parseJson<DocPage[]>(String(dRow.pages ?? '[]'), [])
-      for (const page of pages) {
-        const hitPara = page.paragraphs.find((p) => p.toLowerCase().includes(q.toLowerCase()))
-        if (hitPara) {
-          hits.push({
-            carrierId,
-            location: `P${page.pageNo}`,
-            snippet: hitPara,
-            score: 0.8,
-            source: 'fulltext'
-          })
-          break // 同一载体只报第一处命中，避免一本书刷满结果列表
-        }
-      }
-    }
-
-    // 去重：同一载体+同一来源只保留最高分，再按分数倒序
-    const best = new Map<string, SearchHit>()
-    for (const h of hits) {
-      const key = `${h.carrierId}:${h.source}`
-      const prev = best.get(key)
-      if (!prev || h.score > prev.score) best.set(key, h)
-    }
-    return [...best.values()].sort((a, b) => b.score - a.score)
+    return searchIndex(this.db, q)
   }
 
   async getTranscript(carrierId: string): Promise<Transcript | null> {
@@ -465,17 +391,3 @@ export class SqliteStorage implements StorageService {
 }
 
 /* ============================ 小工具 ============================ */
-
-/** 默认命中位置：书给页码占位，音视频给时间占位，其他给小节占位 */
-function defaultLocation(c: Carrier): string {
-  if (c.type === 'book') return 'P1'
-  if (c.type === 'video' || c.type === 'audio') return '00:00'
-  return '§1'
-}
-
-/** 秒 -> mm:ss */
-function formatSec(sec: number): string {
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}

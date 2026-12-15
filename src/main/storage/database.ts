@@ -16,6 +16,7 @@ import { Database } from 'node-sqlite3-wasm'
 import { getDataPaths, ensureDataDirs } from './paths'
 import { migrate } from './schema'
 import { SqliteStorage } from './repository'
+import { indexCarrier } from './searchIndex'
 import {
   mockCarriers,
   mockTranscripts
@@ -65,6 +66,10 @@ export function getStorage(): { db: Database; storage: SqliteStorage } {
     seedDocumentsIfEmpty(database)
   }
 
+  // 第 12 期：老库升级后 search_docs 是空的，补建一次全文索引，
+  // 否则升级完搜索什么都搜不到（新库则在播种后一起建）。
+  backfillSearchIndexIfEmpty(database)
+
   db = database
   storage = repo
   return { db, storage }
@@ -111,6 +116,30 @@ function seedDocumentsIfEmpty(database: Database): void {
     // eslint-disable-next-line no-console
     console.error('[storage] 补齐演示正文失败（不影响其它功能）：', err)
   }
+}
+
+/**
+ * 老库升级：search_docs 是第 12 期新增的，索引空时给所有载体补建一次。
+ *
+ * 只在表里一条都没有时补，绝不覆盖用户已有的索引。
+ * 新库播种完也走这里（播种时还没有索引）。
+ */
+function backfillSearchIndexIfEmpty(database: Database): void {
+  const row = database.get(`SELECT COUNT(*) AS n FROM search_docs`) as { n: number } | null
+  if ((Number(row?.n) || 0) > 0) return
+  const carriers = database.all(`SELECT id FROM carriers`) as { id: string }[]
+  if (!carriers.length) return
+  let indexed = 0
+  for (const c of carriers) {
+    try {
+      indexed += indexCarrier(database, String(c.id))
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(`[storage] 补建索引失败（${c.id}）：`, err)
+    }
+  }
+  // eslint-disable-next-line no-console
+  console.log(`[storage] 已补建全文索引：${indexed} 个文档`)
 }
 
 /**

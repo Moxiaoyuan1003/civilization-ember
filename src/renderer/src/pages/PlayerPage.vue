@@ -18,15 +18,46 @@ import TranscriptPanel from '@/components/player/TranscriptPanel.vue'
 const route = useRoute()
 const store = usePlayerStore()
 
-onMounted(() => {
-  void store.load(String(route.params.id))
+/**
+ * 深链：从搜索结果 / AI 出处带 ?location=03:20 进来时，
+ * 等播放器加载完把播放头定到那个时间点（第 12 期）。
+ */
+function applyLocation(): void {
+  const m = /^(\d+):(\d{1,2})$/.exec(String(route.query.location ?? ''))
+  if (!m) return
+  const sec = Number(m[1]) * 60 + Number(m[2])
+  if (!Number.isFinite(sec) || sec <= 0) return
+  // 转写有分段就落到对应句（高亮 + 发 seek 请求），没有分段就只定播放头
+  const idx = store.segments.findIndex((s) => sec >= s.startSec && sec < s.endSec)
+  if (idx >= 0) {
+    store.seekToSegment(idx)
+  } else {
+    store.seekTarget = sec
+    store.seekSeq += 1
+  }
+}
+
+onMounted(async () => {
+  await store.load(String(route.params.id))
+  applyLocation()
 })
 
 // 同页切换载体时重新加载
 watch(
   () => route.params.id,
-  (id) => {
-    if (id) void store.load(String(id))
+  async (id) => {
+    if (id) {
+      await store.load(String(id))
+      applyLocation()
+    }
+  }
+)
+
+// 同页换 location（搜索结果再点同一片的另一处）时重新定位
+watch(
+  () => route.query.location,
+  () => {
+    if (!store.loading) applyLocation()
   }
 )
 

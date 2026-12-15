@@ -19,7 +19,7 @@
 import type { Database } from 'node-sqlite3-wasm'
 
 /** 当前数据库结构版本（每次改表结构都要 +1 并追加迁移） */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /**
  * 迁移步骤表：数组下标即"目标版本号 - 1"。
@@ -255,6 +255,36 @@ const MIGRATIONS: string[][] = [
        updated_at     TEXT NOT NULL
      )`,
     `CREATE INDEX IF NOT EXISTS idx_ingest_status ON ingest_tasks(status, created_at DESC)`
+  ],
+
+  // v3：第 12 期——自建倒排索引（中文 bigram 切分 + BM25）
+  [
+    /* ---- 索引文档（检索的最小单位） ----
+       一本书按页切、一段转写按句切、一个网页按段切：
+       每一条就是「某个载体里某个位置的一小段文字」。
+       location 与 SearchHit.location 同格式（P12 / 03:45），点结果能直接跳过去。 */
+    `CREATE TABLE IF NOT EXISTS search_docs (
+       id         INTEGER PRIMARY KEY AUTOINCREMENT,
+       carrier_id TEXT NOT NULL,
+       source     TEXT NOT NULL,
+       location   TEXT NOT NULL,
+       text       TEXT NOT NULL,
+       length     INTEGER NOT NULL,
+       created_at TEXT NOT NULL
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_search_docs_carrier ON search_docs(carrier_id)`,
+
+    /* ---- 倒排表：词 → (文档, 词频) ----
+       中文没有空格，FTS5 的 unicode61 不切中文，所以自己切 bigram：
+       「淬火」→「淬火」一个词条；「淬火为什么变硬」→ 淬火/火为/为什/什么/么变/变硬。
+       查询时同样切，命中即相关——不依赖词典，也不会把整句当一个词。 */
+    `CREATE TABLE IF NOT EXISTS search_postings (
+       term   TEXT NOT NULL,
+       doc_id INTEGER NOT NULL,
+       tf     INTEGER NOT NULL,
+       PRIMARY KEY (term, doc_id)
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_search_postings_term ON search_postings(term)`
   ]
 ]
 

@@ -25,6 +25,7 @@ import type { IngestStage, IngestTask } from '@shared/types/ingest'
 import { IngestRepo, nextStageOf, stagesForType } from '../storage/ingestRepo'
 import { DocumentRepo } from '../storage/documents'
 import { objectFilePath } from '../storage/objects'
+import { indexCarrier } from '../storage/searchIndex'
 import { paginateText } from './paginate'
 import { extractPdf } from './pdf'
 import { extractEpub } from './epub'
@@ -179,18 +180,18 @@ export class IngestRunner {
         break
       }
       case 'indexing': {
-        // 第 9 期的"索引"= 确认正文已入 documents 表（供阅读器与朴素搜索用）
+        // 第 12 期：建立全文倒排索引（中文 bigram + BM25）。
+        // 先清掉该载体的旧索引再重建，保证重复摄取/重新解析后结果一致。
         await delay(STEP_DELAY_MS)
-        const doc = this.docs.get(task.carrierId)
-        if (!doc) {
-          // 没有正文可索引（音视频还没转写、图片还没 OCR）→ 不报错，标跳过
+        try {
+          indexCarrier(this.db, task.carrierId)
+        } catch (err) {
+          // 索引失败不阻断入库（载体本身已经能看），但如实记进 note
+          const msg = err instanceof Error ? err.message : String(err)
           const cur = this.repo.get(id)
           if (cur) {
             const skipped: IngestStage[] = [...new Set<IngestStage>([...cur.skippedStages, 'indexing'])]
-            this.patch(id, {
-              skippedStages: skipped,
-              note: '暂无可索引的正文（音视频要等第 13 期转写、图片要等第 15 期文字识别）'
-            })
+            this.patch(id, { skippedStages: skipped, note: `全文索引建立失败：${msg}` })
           }
         }
         break

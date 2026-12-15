@@ -35,12 +35,13 @@ async function doSearch(): Promise<void> {
   await router.replace({ path: '/search', query: { q } })
 }
 
-/** 跳转到命中载体的阅读/播放位置 */
-function openHit(carrierId: string): void {
+/** 跳转到命中载体的阅读/播放位置（第 12 期：带上 location 深链） */
+function openHit(carrierId: string, location: string): void {
   const c = carrierMap.value.get(carrierId)
   if (!c) return
-  const target = c.type === 'video' || c.type === 'audio' ? `/player/${carrierId}` : `/reader/${carrierId}`
-  void router.push(target)
+  const isMedia = c.type === 'video' || c.type === 'audio'
+  const target = isMedia ? `/player/${carrierId}` : `/reader/${carrierId}`
+  void router.push({ path: target, query: location ? { location } : undefined })
 }
 
 /** 返回图书馆 */
@@ -78,7 +79,7 @@ function goBack(): void {
         <div v-if="searchHits.length === 0" class="search-page__state">没有找到相关内容</div>
 
         <ul v-else class="search-page__hits">
-          <li v-for="(h, i) in searchHits" :key="i" class="hit" @click="openHit(h.carrierId)">
+          <li v-for="(h, i) in searchHits" :key="i" class="hit" @click="openHit(h.carrierId, h.location)">
             <span class="hit__type">
               <component
                 :is="carrierTypeMeta(carrierMap.get(h.carrierId)?.type ?? 'book').icon"

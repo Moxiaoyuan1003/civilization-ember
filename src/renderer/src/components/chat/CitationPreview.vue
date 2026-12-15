@@ -29,12 +29,14 @@ const carrier = computed(() =>
 /** 类型元信息 */
 const typeMeta = computed(() => (carrier.value ? carrierTypeMeta(carrier.value.type) : null))
 
-/** 跳转到对应阅读器/播放器 */
+/** 跳转到对应阅读器/播放器（带上 location 深链） */
 function jump(): void {
   if (!previewCitation.value || !carrier.value) return
   const isAV = carrier.value.type === 'video' || carrier.value.type === 'audio'
+  const loc = previewCitation.value.location
   void router.push({
-    path: isAV ? `/player/${carrier.value.id}` : `/reader/${carrier.value.id}`
+    path: isAV ? `/player/${carrier.value.id}` : `/reader/${carrier.value.id}`,
+    query: loc ? { location: loc } : undefined
   })
 }
 

@@ -49,12 +49,15 @@ function onCitationClick(citation: Citation): void {
   }
 }
 
-/** 跳转到对应载体的阅读器/播放器（按类型） */
+/** 跳转到对应载体的阅读器/播放器（按类型，带上 location 深链） */
 function goCarrier(citation: Citation): void {
   const carrier = carrierMap.value.get(citation.carrierId)
   if (!carrier) return
   const isAV = carrier.type === 'video' || carrier.type === 'audio'
-  void router.push({ path: isAV ? `/player/${citation.carrierId}` : `/reader/${citation.carrierId}` })
+  void router.push({
+    path: isAV ? `/player/${citation.carrierId}` : `/reader/${citation.carrierId}`,
+    query: citation.location ? { location: citation.location } : undefined
+  })
 }
 
 /** 载体的显示名（详情标签） */
