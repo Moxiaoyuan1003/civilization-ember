@@ -109,11 +109,12 @@ export const useDashboardStore = defineStore('dashboard', () => {
       .filter((x) => x.count > 0)
   })
 
-  /** 缺口统计（两类计数） */
+  /** 缺口统计（三类计数） */
   const gapCounts = computed(() => {
     const missingCitation = gaps.value.filter((g) => g.kind === 'missing-citation').length
     const missingPrereq = gaps.value.filter((g) => g.kind === 'missing-prerequisite').length
-    return { total: gaps.value.length, missingCitation, missingPrereq }
+    const missingCarrier = gaps.value.filter((g) => g.kind === 'missing-carrier').length
+    return { total: gaps.value.length, missingCitation, missingPrereq, missingCarrier }
   })
 
   /** 摄取进度：各状态载体计数 */
@@ -182,7 +183,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
       user.value = u
       tree.value = t
       carriers.value = list
-      gaps.value = detectGaps(t)
+      gaps.value = detectGaps(t, new Set(list.map((c) => c.id)))
 
       const [p, masteryList, convs] = await Promise.all([
         services.storage.getPreferences(u.id),

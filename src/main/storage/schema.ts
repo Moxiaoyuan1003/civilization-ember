@@ -19,7 +19,7 @@
 import type { Database } from 'node-sqlite3-wasm'
 
 /** 当前数据库结构版本（每次改表结构都要 +1 并追加迁移） */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 /**
  * 迁移步骤表：数组下标即"目标版本号 - 1"。
@@ -285,6 +285,30 @@ const MIGRATIONS: string[][] = [
        PRIMARY KEY (term, doc_id)
      )`,
     `CREATE INDEX IF NOT EXISTS idx_search_postings_term ON search_postings(term)`
+  ],
+
+  // v4：第 16 期——入树建议（AI 只建议、人确认后才写进技术树）
+  [
+    /* ---- 入树建议 ----
+       treeing 阶段对每个载体生成"这个载体能支撑哪个技术节点"的建议，
+       用户确认（采纳）后才真正写 tech_nodes / tech_edges。
+       独立成表的好处：建议本身可追溯、可忽略，不污染全局技术树。 */
+    `CREATE TABLE IF NOT EXISTS tree_suggestions (
+       id              TEXT PRIMARY KEY,
+       carrier_id      TEXT NOT NULL,
+       carrier_title   TEXT NOT NULL,
+       node_name       TEXT NOT NULL,
+       layer           INTEGER NOT NULL,
+       summary         TEXT NOT NULL,
+       reason          TEXT NOT NULL,
+       prerequisite_id TEXT,
+       location        TEXT,
+       status          TEXT NOT NULL DEFAULT 'pending',
+       source          TEXT NOT NULL,
+       created_at      TEXT NOT NULL
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_tree_suggestions_status ON tree_suggestions(status, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_tree_suggestions_carrier ON tree_suggestions(carrier_id)`
   ]
 ]
 

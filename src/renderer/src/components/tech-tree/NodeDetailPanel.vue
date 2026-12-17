@@ -26,7 +26,7 @@ const props = defineProps<{ node: TechNode }>()
 
 const router = useRouter()
 const store = useTechTreeStore()
-const { tree, mastered, gaps, nodeMap } = storeToRefs(store)
+const { tree, mastered, gaps, nodeMap, carrierMap, prefs } = storeToRefs(store)
 
 /** 本节点的层元信息 */
 const layerMeta = computed(() => layerOf(props.node.layer))
@@ -66,9 +66,46 @@ function askAi(): void {
   void router.push({ path: '/chat', query: { nodeId: props.node.id } })
 }
 
-/** 跳转到图书馆某载体 */
-function goCarrier(carrierId: string): void {
-  void router.push({ path: '/library', query: { carrierId } })
+/** 引用载体的显示名（库里查不到则退回 id） */
+function carrierTitle(carrierId: string): string {
+  return carrierMap.value.get(carrierId)?.title ?? carrierId
+}
+
+/** 引用载体是否悬空（库里查不到） */
+function isDangling(carrierId: string): boolean {
+  return !carrierMap.value.has(carrierId)
+}
+
+/**
+ * 点击引用回链：
+ * - 引用悬空（库里没这个载体）：留在原地，不跳一个空页面；
+ * - 偏好 citationClick='jump'：直接跳阅读器/播放器并带上位置；
+ * - 默认 'preview'：先弹内嵌预览，再点内嵌卡片才跳转（与 AI 出处一致）。
+ */
+function onCitationClick(c: Citation): void {
+  if (isDangling(c.carrierId)) return
+  if (prefs.value.citationClick === 'jump') {
+    goCarrier(c)
+  } else {
+    void previewCitation(c)
+  }
+}
+
+/** 内嵌预览（复用 AI 对话页的预览弹层） */
+async function previewCitation(c: Citation): Promise<void> {
+  const { useChatStore } = await import('@/stores/chat')
+  useChatStore().openPreview(c)
+}
+
+/** 跳转到对应载体的阅读器/播放器（按类型，带上 location 深链） */
+function goCarrier(c: Citation): void {
+  const carrier = carrierMap.value.get(c.carrierId)
+  if (!carrier) return
+  const isAV = carrier.type === 'video' || carrier.type === 'audio'
+  void router.push({
+    path: isAV ? `/player/${c.carrierId}` : `/reader/${c.carrierId}`,
+    query: c.location ? { location: c.location } : undefined
+  })
 }
 </script>
 
@@ -139,10 +176,12 @@ function goCarrier(carrierId: string): void {
           v-for="(c, i) in node.citations"
           :key="i"
           class="detail__item detail__item--link"
-          @click="goCarrier(c.carrierId)"
+          :class="{ 'detail__item--dangling': isDangling(c.carrierId) }"
+          :title="isDangling(c.carrierId) ? '引用的载体不在火种库里' : '点击查看出处'"
+          @click="onCitationClick(c)"
         >
           <BookOpen :size="13" class="detail__item-icon" />
-          <span class="detail__item-name">{{ c.carrierId }}</span>
+          <span class="detail__item-name">{{ carrierTitle(c.carrierId) }}</span>
           <span class="detail__item-loc">{{ c.location }}</span>
           <span v-if="c.note" class="detail__item-note">{{ c.note }}</span>
         </li>
@@ -307,6 +346,12 @@ function goCarrier(carrierId: string): void {
 
 .detail__item--link:hover {
   background: var(--bg-surface-hover);
+}
+
+.detail__item--dangling {
+  color: var(--danger);
+  cursor: not-allowed;
+  text-decoration: line-through;
 }
 
 .detail__item-icon {

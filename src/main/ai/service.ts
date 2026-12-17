@@ -88,7 +88,9 @@ async function prepareMaterials(
   }
 
   // curate：缺口清单 + 缺口节点的已有引用
-  const gaps = detectGaps(tree)
+  // 带上火种库现有载体 id，才能查出"引用悬空"这一类缺口
+  const carriers = await storage.listCarriers()
+  const gaps = detectGaps(tree, new Set(carriers.map((c) => c.id)))
   const citations: Citation[] = []
   for (const g of gaps) {
     const node = tree.nodes.find((n) => n.id === g.nodeId)

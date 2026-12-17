@@ -21,6 +21,7 @@ import type { ChatMessage, ChatRole, ChatMode, Conversation } from '@shared/type
 import type { Bookmark } from '@shared/types/book'
 import type { Citation } from '@shared/types/carrier'
 import type { IngestTask } from '@shared/types/ingest'
+import type { TreeSuggestion, TreeSuggestionSource, TreeSuggestionStatus } from '@shared/types/treeing'
 
 /** SQLite 行的通用形状（列名 -> 基本值） */
 export type Row = Record<string, string | number | bigint | Uint8Array | null>
@@ -320,3 +321,23 @@ export function ingestTaskToParams(t: IngestTask): Record<string, string | numbe
 
 /** 供 repository 复用的小工具（避免两份实现） */
 export const rowHelpers = { boolToInt, parseJson, str, optStr }
+
+/* ============================ 入树建议 ============================ */
+
+/** tree_suggestions 表一行 -> TreeSuggestion */
+export function treeSuggestionFromRow(row: Row): TreeSuggestion {
+  return {
+    id: str(row.id),
+    carrierId: str(row.carrier_id),
+    carrierTitle: str(row.carrier_title),
+    nodeName: str(row.node_name),
+    layer: Number(row.layer) as TreeSuggestion['layer'],
+    summary: str(row.summary),
+    reason: str(row.reason),
+    prerequisiteId: optStr(row.prerequisite_id),
+    location: optStr(row.location),
+    status: str(row.status) as TreeSuggestionStatus,
+    source: str(row.source) as TreeSuggestionSource,
+    createdAt: str(row.created_at)
+  }
+}

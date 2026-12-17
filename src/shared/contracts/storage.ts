@@ -28,6 +28,7 @@ import type {
 } from '@shared/types/user'
 import type { Conversation, ChatMessage } from '@shared/types/chat'
 import type { Bookmark } from '@shared/types/book'
+import type { TreeSuggestion } from '@shared/types/treeing'
 
 export interface StorageService {
   /* ---------- 载体（全局共享） ---------- */
@@ -45,6 +46,21 @@ export interface StorageService {
   /* ---------- 技术树（全局共享） ---------- */
   /** 取整棵技术树 */
   getTechTree(): Promise<TechTree>
+
+  /* ---------- 入树建议（第 16 期，人确认后才写树） ---------- */
+  /** 列出全部入树建议（按创建时间倒序） */
+  listTreeSuggestions(): Promise<TreeSuggestion[]>
+  /** 保存/更新一条入树建议（忽略时把 status 改成 rejected） */
+  saveTreeSuggestion(suggestion: TreeSuggestion): Promise<void>
+  /** 删除一条入树建议 */
+  deleteTreeSuggestion(id: string): Promise<void>
+  /**
+   * 采纳一条入树建议：
+   * - 同名节点已存在 → 给该节点补一条引用（不重复建节点）；
+   * - 不存在 → 新建节点并挂上本载体的引用，如有 prerequisiteId 则连一条依赖边；
+   * - 建议本身标 accepted。
+   */
+  applyTreeSuggestion(id: string): Promise<void>
 
   /* ---------- 布局快照（个人数据） ---------- */
   /** 列出某用户的所有布局快照 */
@@ -107,6 +123,10 @@ export const STORAGE_METHODS = [
   'searchCarriers',
   'getTranscript',
   'getTechTree',
+  'listTreeSuggestions',
+  'saveTreeSuggestion',
+  'deleteTreeSuggestion',
+  'applyTreeSuggestion',
   'listLayoutPresets',
   'saveLayoutPreset',
   'getOrCreateUser',

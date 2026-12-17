@@ -27,6 +27,8 @@ import type {
 } from '@shared/types/user'
 import type { ChatMessage, Conversation } from '@shared/types/chat'
 import type { Bookmark } from '@shared/types/book'
+import type { TreeSuggestion } from '@shared/types/treeing'
+import type { LayerLevel } from '@shared/types/layer'
 import { DEFAULT_PREFERENCES } from '@shared/types/user'
 import {
   annotationFromRow,
@@ -42,6 +44,7 @@ import {
   readingProgressFromRow,
   rowHelpers,
   techTreeFromRows,
+  treeSuggestionFromRow,
   transcriptFromRow,
   userFromRow,
   type Row
@@ -157,6 +160,136 @@ export class SqliteStorage implements StorageService {
     const nodes = this.db.all(`SELECT * FROM tech_nodes`) as Row[]
     const edges = this.db.all(`SELECT * FROM tech_edges`) as Row[]
     return techTreeFromRows(nodes, edges)
+  }
+
+  /* ============================ 入树建议（第 16 期） ============================ */
+
+  async listTreeSuggestions(): Promise<TreeSuggestion[]> {
+    const rows = this.db.all(
+      `SELECT * FROM tree_suggestions ORDER BY created_at DESC`
+    ) as Row[]
+    return rows.map(treeSuggestionFromRow)
+  }
+
+  async saveTreeSuggestion(suggestion: TreeSuggestion): Promise<void> {
+    this.db.run(
+      `INSERT INTO tree_suggestions (id, carrier_id, carrier_title, node_name, layer,
+                                     summary, reason, prerequisite_id, location,
+                                     status, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         node_name=excluded.node_name, layer=excluded.layer, summary=excluded.summary,
+         reason=excluded.reason, prerequisite_id=excluded.prerequisite_id,
+         location=excluded.location, status=excluded.status`,
+      [
+        suggestion.id,
+        suggestion.carrierId,
+        suggestion.carrierTitle,
+        suggestion.nodeName,
+        suggestion.layer,
+        suggestion.summary,
+        suggestion.reason,
+        suggestion.prerequisiteId ?? null,
+        suggestion.location ?? null,
+        suggestion.status,
+        suggestion.source,
+        suggestion.createdAt
+      ]
+    )
+  }
+
+  async deleteTreeSuggestion(id: string): Promise<void> {
+    this.db.run(`DELETE FROM tree_suggestions WHERE id = ?`, [id])
+  }
+
+  /**
+   * 采纳一条入树建议。
+   *
+   * 两种落法（按 nodeName 是否已在技术树里判断）：
+   * - 已有同名节点：只补一条引用（同一载体重复采纳不重复加）；
+   * - 没有：新建节点（id 用 `n-<建议id>` 保证幂等），挂本载体引用；
+   *   若建议带了 prerequisiteId 且该前置节点存在，再连一条依赖边。
+   * 最后把建议标 accepted。
+   */
+  async applyTreeSuggestion(id: string): Promise<void> {
+    const row = this.db.get(`SELECT * FROM tree_suggestions WHERE id = ?`, [id]) as Row | null
+    if (!row) throw new Error('入树建议不存在')
+    const s = treeSuggestionFromRow(row)
+    if (s.status === 'accepted') return
+
+    // 默认引用位置：按载体类型给一个能打开的位置
+    const carrierRow = this.db.get(`SELECT type FROM carriers WHERE id = ?`, [s.carrierId]) as
+      | Row
+      | null
+    const ctype = carrierRow ? String(carrierRow.type) : ''
+    const location =
+      s.location ??
+      (ctype === 'video' || ctype === 'audio'
+        ? '00:00'
+        : ctype === 'webpage'
+          ? '§1'
+          : 'P1')
+    const citation = {
+      carrierId: s.carrierId,
+      location,
+      note: s.reason || undefined
+    }
+
+    const existing = this.db.get(
+      `SELECT * FROM tech_nodes WHERE name = ? LIMIT 1`,
+      [s.nodeName]
+    ) as Row | null
+
+    if (existing) {
+      const nodeId = String(existing.id)
+      const citations = rowHelpers.parseJson<{ carrierId: string; location: string; note?: string }[]>(
+        existing.citations,
+        []
+      )
+      if (!citations.some((c) => c.carrierId === s.carrierId)) {
+        citations.push(citation)
+        this.db.run(`UPDATE tech_nodes SET citations = ? WHERE id = ?`, [
+          JSON.stringify(citations),
+          nodeId
+        ])
+      }
+    } else {
+      const nodeId = `n-${s.id}`
+      const tags = JSON.stringify([s.carrierTitle])
+      this.db.run(
+        `INSERT INTO tech_nodes (id, name, layer, summary, description, is_transversal, citations, tags)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name=excluded.name, layer=excluded.layer, summary=excluded.summary,
+           citations=excluded.citations`,
+        [
+          nodeId,
+          s.nodeName,
+          s.layer,
+          s.summary,
+          s.reason,
+          JSON.stringify([citation]),
+          tags
+        ]
+      )
+      // 前置依赖边（前置节点必须真实存在，且不是自己）
+      if (s.prerequisiteId && s.prerequisiteId !== nodeId) {
+        const pre = this.db.get(`SELECT id FROM tech_nodes WHERE id = ?`, [s.prerequisiteId]) as
+          | Row
+          | null
+        if (pre) {
+          const edgeId = `e-${s.id}`
+          this.db.run(
+            `INSERT INTO tech_edges (id, from_node, to_node, note)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(id) DO NOTHING`,
+            [edgeId, s.prerequisiteId, nodeId, s.reason || null]
+          )
+        }
+      }
+    }
+
+    this.db.run(`UPDATE tree_suggestions SET status = 'accepted' WHERE id = ?`, [id])
   }
 
   /* ============================ 布局快照 ============================ */

@@ -2,7 +2,7 @@
 /**
  * 缺口统计卡（GapsCard）。
  *
- * 展示技术树的两类缺口：缺引用载体 / 缺前置节点。
+ * 展示技术树的三类缺口：缺引用载体 / 缺前置节点 / 引用悬空（引用的载体不在库里）。
  * 数据来自 lib/gaps.ts 的 detectGaps，与技术树页"缺口视图"同源。
  * "查看缺口"跳技术树页（默认缺口视图开启）。
  */
@@ -40,6 +40,11 @@ function goTree(): void {
           <span class="gcard__badge gcard__badge--prereq">缺前置</span>
           <span class="gcard__desc">依赖的前置节点悬空</span>
           <span class="gcard__count">{{ gapCounts.missingPrereq }}</span>
+        </div>
+        <div class="gcard__row">
+          <span class="gcard__badge gcard__badge--carrier">引用悬空</span>
+          <span class="gcard__desc">引用的载体不在火种库里</span>
+          <span class="gcard__count">{{ gapCounts.missingCarrier }}</span>
         </div>
       </div>
     </div>
@@ -98,6 +103,11 @@ function goTree(): void {
 .gcard__badge--prereq {
   background: rgba(245, 158, 11, 0.15);
   color: var(--warning);
+}
+
+.gcard__badge--carrier {
+  background: rgba(139, 92, 246, 0.15);
+  color: #8b5cf6;
 }
 
 .gcard__desc {

@@ -33,6 +33,7 @@ import { extractPdf } from './pdf'
 import { extractEpub } from './epub'
 import { OCR_PLACEHOLDER } from './pdf'
 import { ocrPdf, ocrImageFile } from './ocr'
+import { suggestNodesForCarrier } from './treeing'
 import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
@@ -43,7 +44,7 @@ const STAGE_IMPLEMENTED: Record<IngestStage, boolean> = {
   ocr: true, // 第 15 期：扫描版 PDF 页 + 图片载体
   transcribing: true, // 第 13 期：faster-whisper 侧车
   indexing: true, // 正文驱动的关键词索引（第 12 期升级为倒排 + BM25）
-  treeing: false, // 第 16 期（且只做"AI 建议、人确认"）
+  treeing: true, // 第 16 期：只做"AI/启发式建议、人确认"，不自动改树
   done: true,
   failed: true
 }
@@ -230,6 +231,14 @@ export class IngestRunner {
             this.patch(id, { skippedStages: skipped, note: `全文索引建立失败：${msg}` })
           }
         }
+        break
+      }
+      case 'treeing': {
+        // 第 16 期：生成"这个载体能支撑哪个技术节点"的建议，写进 tree_suggestions。
+        // 只建议不落树——等用户在技术树页的"入树建议"面板里采纳才真正写节点/边。
+        await this.doTreeing(task, (p) =>
+          this.patch(id, { progress: stageProgress(stagesForType(task.carrierType), stage, p) })
+        )
         break
       }
       default:
@@ -444,6 +453,38 @@ export class IngestRunner {
     }
   }
 
+  /**
+   * 第 16 期：入树建议生成。
+   *
+   * AI 优先（配了真模型时让模型读载体摘要/节选 + 现有节点清单给建议），
+   * 没配 Key / 调用失败 / 输出解析不出来时回退确定性启发式。
+   * 任何失败都不该让摄取任务失败——所以整体 try/catch，只记 note。
+   */
+  private async doTreeing(task: IngestTask, onProgress: (p: number) => void): Promise<void> {
+    onProgress(0.1)
+    try {
+      const created = await suggestNodesForCarrier(this.db, task.carrierId)
+      onProgress(1)
+      if (created.length > 0) {
+        const cur = this.repo.get(task.id)
+        if (cur) {
+          this.patch(task.id, {
+            note: `已生成 ${created.length} 条入树建议，待你在技术树页确认`
+          })
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      console.error('[ingest] 入树建议生成失败：', err)
+      const cur = this.repo.get(task.id)
+      if (cur) {
+        const skipped: IngestStage[] = [...new Set<IngestStage>([...cur.skippedStages, 'treeing'])]
+        this.patch(task.id, { skippedStages: skipped, note: `入树建议生成失败：${msg}` })
+      }
+      onProgress(1)
+    }
+  }
+
   /** 把解析结果的规模写进 carriers.description，图书馆列表能直接看出来 */
   private noteParsed(carrierId: string, pageCount: number, scannedPages: number): void {
     try {
@@ -540,7 +581,7 @@ const SKIP_NOTE: Record<IngestStage, string> = {
   ocr: '文字识别',
   transcribing: '音视频转写',
   indexing: '建立索引',
-  treeing: '自动入树（第 16 期接入）',
+  treeing: '入树建议（只建议、人确认）',
   done: '完成',
   failed: '失败'
 }

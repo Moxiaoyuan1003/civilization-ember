@@ -23,6 +23,7 @@ import type {
 import { DEFAULT_PREFERENCES } from '@shared/types/user'
 import type { Conversation, ChatMessage } from '@shared/types/chat'
 import type { Bookmark } from '@shared/types/book'
+import type { TreeSuggestion } from '@shared/types/treeing'
 import {
   mockCarriers,
   mockTranscripts,
@@ -66,6 +67,7 @@ export function createMockStorage(): StorageService {
   const conversations: Conversation[] = [...mockConversations]
   const messages: ChatMessage[] = [...mockMessages]
   const bookmarks: Bookmark[] = [...mockBookmarks]
+  const treeSuggestions: TreeSuggestion[] = []
 
   return {
     /* ---------- 载体 ---------- */
@@ -178,6 +180,53 @@ export function createMockStorage(): StorageService {
     /* ---------- 技术树 ---------- */
     async getTechTree(): Promise<TechTree> {
       return techTree
+    },
+
+    /* ---------- 入树建议（Mock 里用内存数组模拟） ---------- */
+    async listTreeSuggestions(): Promise<TreeSuggestion[]> {
+      return [...treeSuggestions].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    },
+
+    async saveTreeSuggestion(suggestion: TreeSuggestion): Promise<void> {
+      const idx = treeSuggestions.findIndex((s) => s.id === suggestion.id)
+      if (idx >= 0) treeSuggestions[idx] = suggestion
+      else treeSuggestions.push(suggestion)
+    },
+
+    async deleteTreeSuggestion(id: string): Promise<void> {
+      const idx = treeSuggestions.findIndex((s) => s.id === id)
+      if (idx >= 0) treeSuggestions.splice(idx, 1)
+    },
+
+    async applyTreeSuggestion(id: string): Promise<void> {
+      const s = treeSuggestions.find((x) => x.id === id)
+      if (!s || s.status === 'accepted') return
+      const citation = { carrierId: s.carrierId, location: s.location ?? 'P1', note: s.reason }
+      const existing = techTree.nodes.find((n) => n.name === s.nodeName)
+      if (existing) {
+        if (!existing.citations.some((c) => c.carrierId === s.carrierId)) {
+          existing.citations.push(citation)
+        }
+      } else {
+        const nodeId = `n-${s.id}`
+        techTree.nodes.push({
+          id: nodeId,
+          name: s.nodeName,
+          layer: s.layer,
+          summary: s.summary,
+          description: s.reason,
+          citations: [citation]
+        })
+        if (s.prerequisiteId && techTree.nodes.some((n) => n.id === s.prerequisiteId)) {
+          techTree.edges.push({
+            id: `e-${s.id}`,
+            from: s.prerequisiteId,
+            to: nodeId,
+            note: s.reason
+          })
+        }
+      }
+      s.status = 'accepted'
     },
 
     /* ---------- 布局快照 ---------- */

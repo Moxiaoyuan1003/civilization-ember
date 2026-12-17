@@ -16,6 +16,8 @@ import { computed, ref } from 'vue'
 import { useServices } from '@/services'
 import { prerequisiteChain } from '@shared/types/techTree'
 import type { TechTree, TechNode, TechGap } from '@shared/types/techTree'
+import type { Carrier } from '@shared/types/carrier'
+import type { TreeSuggestion } from '@shared/types/treeing'
 import type { NodePosition, LayoutPreset } from '@shared/types/layout'
 import type { User, UserPreferences } from '@shared/types/user'
 import { DEFAULT_PREFERENCES } from '@shared/types/user'
@@ -41,6 +43,10 @@ export const useTechTreeStore = defineStore('techTree', () => {
   const mastered = ref<Set<string>>(new Set())
   /** 缺口列表（由 lib/gaps.ts 算出） */
   const gaps = ref<TechGap[]>([])
+  /** 入树建议列表（第 16 期：AI/启发式提出，等用户确认） */
+  const suggestions = ref<TreeSuggestion[]>([])
+  /** 火种库载体列表（引用回链显示书名/跳转用） */
+  const carriers = ref<Carrier[]>([])
   /** 布局快照列表（含系统预设 + 用户预设） */
   const presets = ref<LayoutPreset[]>([])
   /** 当前激活的布局快照 id */
@@ -85,6 +91,13 @@ export const useTechTreeStore = defineStore('techTree', () => {
     return m
   })
 
+  /** 载体 id → 载体对象 映射（引用回链显示书名用） */
+  const carrierMap = computed<Map<string, Carrier>>(() => {
+    const m = new Map<string, Carrier>()
+    for (const c of carriers.value) m.set(c.id, c)
+    return m
+  })
+
   /** 当前选中的节点对象 */
   const selectedNode = computed<TechNode | null>(() =>
     selectedNodeId.value ? nodeMap.value.get(selectedNodeId.value) ?? null : null
@@ -104,6 +117,11 @@ export const useTechTreeStore = defineStore('techTree', () => {
   /** 配色方案（从偏好读，设置页改动后此处联动） */
   const colorScheme = computed(() => prefs.value.techTreeColor)
 
+  /** 待确认的入树建议（面板显示；已采纳/已忽略的不占位置） */
+  const pendingSuggestions = computed<TreeSuggestion[]>(() =>
+    suggestions.value.filter((s) => s.status === 'pending')
+  )
+
   /* ---------- 动作 ---------- */
 
   /**
@@ -116,9 +134,21 @@ export const useTechTreeStore = defineStore('techTree', () => {
     error.value = null
     try {
       // 并行取全局共享数据 + 个人数据
-      const [t, u] = await Promise.all([services.storage.getTechTree(), services.storage.getOrCreateUser()])
+      const [t, u, carrierList] = await Promise.all([
+        services.storage.getTechTree(),
+        services.storage.getOrCreateUser(),
+        services.storage.listCarriers()
+      ])
       tree.value = t
       user.value = u
+      carriers.value = carrierList
+
+      // 入树建议（第 16 期）：单独取，失败不影响整页加载
+      try {
+        suggestions.value = await services.storage.listTreeSuggestions()
+      } catch {
+        suggestions.value = []
+      }
 
       // 个人数据（偏好/掌握/快照）
       const [p, masteryList, presetList] = await Promise.all([
@@ -130,8 +160,8 @@ export const useTechTreeStore = defineStore('techTree', () => {
       mastered.value = new Set(masteryList.filter((m) => m.mastered).map((m) => m.nodeId))
       presets.value = presetList
 
-      // 计算缺口
-      gaps.value = detectGaps(t)
+      // 计算缺口（带上火种库载体 id，才能查出"引用悬空"的缺口）
+      gaps.value = detectGaps(t, new Set(carrierList.map((c) => c.id)))
 
       // 初始坐标：若激活的系统预设存在则重算自动分层，否则用自动分层兜底
       positions.value = autoLayout(t)
@@ -253,6 +283,40 @@ export const useTechTreeStore = defineStore('techTree', () => {
     layoutRenderKey.value++
   }
 
+  /* ---------- 入树建议（第 16 期） ---------- */
+
+  /** 重新拉取入树建议（生成新建议后刷新） */
+  async function loadSuggestions(): Promise<void> {
+    try {
+      suggestions.value = await useServices().storage.listTreeSuggestions()
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  /**
+   * 采纳一条入树建议：写进技术树（同节点名补引用，否则新建节点+可选前置边），
+   * 然后刷新树与建议列表（树变了，缺口与坐标都要跟着重算）。
+   */
+  async function acceptSuggestion(id: string): Promise<void> {
+    const services = useServices()
+    await services.storage.applyTreeSuggestion(id)
+    const t = await services.storage.getTechTree()
+    tree.value = t
+    gaps.value = detectGaps(t, new Set(carriers.value.map((c) => c.id)))
+    positions.value = autoLayout(t)
+    layoutRenderKey.value++
+    await loadSuggestions()
+  }
+
+  /** 忽略一条入树建议（状态改 rejected，不写树） */
+  async function rejectSuggestion(id: string): Promise<void> {
+    const s = suggestions.value.find((x) => x.id === id)
+    if (!s) return
+    await useServices().storage.saveTreeSuggestion({ ...s, status: 'rejected' })
+    await loadSuggestions()
+  }
+
   return {
     // 状态
     tree,
@@ -260,6 +324,8 @@ export const useTechTreeStore = defineStore('techTree', () => {
     prefs,
     mastered,
     gaps,
+    suggestions,
+    carriers,
     presets,
     activePresetId,
     positions,
@@ -274,9 +340,11 @@ export const useTechTreeStore = defineStore('techTree', () => {
     contextMenu,
     // 派生
     nodeMap,
+    carrierMap,
     selectedNode,
     highlightedChainIds,
     gapNodeIds,
+    pendingSuggestions,
     colorScheme,
     // 动作
     load,
@@ -290,6 +358,9 @@ export const useTechTreeStore = defineStore('techTree', () => {
     toggleMastery,
     applyAutoLayout,
     applyManualPositions,
-    switchPreset
+    switchPreset,
+    loadSuggestions,
+    acceptSuggestion,
+    rejectSuggestion
   }
 })

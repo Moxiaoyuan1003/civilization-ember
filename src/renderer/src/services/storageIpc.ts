@@ -44,6 +44,12 @@ export function createIpcStorage(): StorageService {
     /* 技术树 */
     getTechTree: () => call('getTechTree'),
 
+    /* 入树建议 */
+    listTreeSuggestions: () => call('listTreeSuggestions'),
+    saveTreeSuggestion: (suggestion) => call('saveTreeSuggestion', suggestion),
+    deleteTreeSuggestion: (id) => call('deleteTreeSuggestion', id),
+    applyTreeSuggestion: (id) => call('applyTreeSuggestion', id),
+
     /* 布局快照 */
     listLayoutPresets: (userId) => call('listLayoutPresets', userId),
     saveLayoutPreset: (preset) => call('saveLayoutPreset', preset),

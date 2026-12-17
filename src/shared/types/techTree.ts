@@ -48,8 +48,10 @@ export interface TechEdge {
 /**
  * 缺口类型：技术树里"还不完整"的地方。
  * 这是"缺口视图"（技术树页标红）的数据来源。
+ *
+ * 第 16 期新增 missing-carrier：节点引用了库里不存在的载体（引用悬空）。
  */
-export type GapKind = 'missing-citation' | 'missing-prerequisite'
+export type GapKind = 'missing-citation' | 'missing-prerequisite' | 'missing-carrier'
 
 /** 缺口项 */
 export interface TechGap {
@@ -61,6 +63,8 @@ export interface TechGap {
   message: string
   /** 涉及的前置节点 id（缺前置时才有） */
   prerequisiteId?: string
+  /** 涉及的载体 id（缺载体时才有） */
+  carrierId?: string
 }
 
 /** 整棵技术树（只含全局共享的图数据） */

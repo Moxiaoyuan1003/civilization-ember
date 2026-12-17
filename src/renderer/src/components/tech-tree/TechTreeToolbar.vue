@@ -21,11 +21,16 @@ import {
   Maximize,
   Palette,
   Layers,
-  RotateCcw
+  RotateCcw,
+  Lightbulb
 } from 'lucide-vue-next'
 
 const store = useTechTreeStore()
-const { tree, gapViewOn, prefs, activePresetId, highlightedNodeId, nodeMap } = storeToRefs(store)
+const { tree, gapViewOn, prefs, activePresetId, highlightedNodeId, nodeMap, pendingSuggestions } =
+  storeToRefs(store)
+
+/** 入树建议面板开关（第 16 期） */
+const emit = defineEmits<{ (e: 'open-suggestions'): void }>()
 
 // 画布桥（页面传入，用于视口操作）
 const props = defineProps<{ canvas: TechTreeCanvasApi | null }>()
@@ -150,6 +155,17 @@ function togglePreset(): void {
     <button class="toolbar__btn" title="切换配色方案" @click="toggleScheme">
       <Palette :size="15" />
       <span>{{ schemeLabel }}</span>
+    </button>
+
+    <!-- 入树建议（第 16 期：AI/规则只建议，人确认才入树） -->
+    <button
+      class="toolbar__btn"
+      :class="{ 'toolbar__btn--active': pendingSuggestions.length > 0 }"
+      title="查看待确认的入树建议"
+      @click="emit('open-suggestions')"
+    >
+      <Lightbulb :size="15" />
+      <span>入树建议{{ pendingSuggestions.length > 0 ? ` (${pendingSuggestions.length})` : '' }}</span>
     </button>
   </div>
 </template>

@@ -20,6 +20,8 @@ import TechTreeToolbar from '@/components/tech-tree/TechTreeToolbar.vue'
 import NodeDetailPanel from '@/components/tech-tree/NodeDetailPanel.vue'
 import NodeMiniCard from '@/components/tech-tree/NodeMiniCard.vue'
 import NodeContextMenu from '@/components/tech-tree/NodeContextMenu.vue'
+import TreeSuggestionPanel from '@/components/tech-tree/TreeSuggestionPanel.vue'
+import CitationPreview from '@/components/chat/CitationPreview.vue'
 
 const store = useTechTreeStore()
 const { tree, loading, error, selectedNode, hoveredNode, hoverPos, contextMenu, prefs, gapViewOn } =
@@ -27,6 +29,9 @@ const { tree, loading, error, selectedNode, hoveredNode, hoverPos, contextMenu, 
 
 // 画布容器 DOM 引用
 const canvasRef = ref<HTMLElement | null>(null)
+
+// 入树建议面板开关（第 16 期）
+const suggestionsOpen = ref(false)
 
 // 挂载画布桥（订阅事件 + 监听 store 驱动渲染）
 const canvas = useTechTreeCanvas(canvasRef)
@@ -44,7 +49,7 @@ onUnmounted(() => {
 <template>
   <div class="tech-tree">
     <!-- 顶栏 -->
-    <TechTreeToolbar :canvas="canvas" />
+    <TechTreeToolbar :canvas="canvas" @open-suggestions="suggestionsOpen = true" />
 
     <!-- 主体：画布 + 详情面板（右侧固定栏，默认形态） -->
     <div class="tech-tree__body">
@@ -72,6 +77,16 @@ onUnmounted(() => {
 
         <!-- 上下文菜单 -->
         <NodeContextMenu v-if="contextMenu" :node="contextMenu.node" :x="contextMenu.x" :y="contextMenu.y" />
+
+        <!-- 出处内嵌预览（点详情面板里的引用回链时弹出） -->
+        <div class="tech-tree__preview">
+          <CitationPreview />
+        </div>
+
+        <!-- 入树建议面板（浮层；采纳才真正写进技术树） -->
+        <div class="tech-tree__suggestions">
+          <TreeSuggestionPanel v-model:open="suggestionsOpen" />
+        </div>
       </div>
 
       <!-- 详情面板（右侧固定栏形态；抽屉形态后续按 prefs.techTreeDetail 切） -->
@@ -98,6 +113,22 @@ onUnmounted(() => {
   position: relative;
   flex: 1;
   overflow: hidden;
+}
+
+/* 出处内嵌预览浮在画布右下角 */
+.tech-tree__preview {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+}
+
+/* 入树建议面板浮在画布左下角（与右下角的预览错开） */
+.tech-tree__suggestions {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 21;
 }
 
 .tech-tree__canvas {
