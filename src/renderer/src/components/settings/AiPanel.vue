@@ -77,7 +77,7 @@ const testIcon = computed(() => (store.testResult?.ok ? Check : AlertCircle))
           <input v-model="ai.model" class="ctl ctl--input" type="text" @input="onChange" />
         </SettingField>
 
-        <SettingField label="API Key" :hint="'真实版本会存进系统密钥库，不落明文配置。当前仅作本地演示'">
+        <SettingField label="API Key" :hint="'保存在本机数据目录的 settings.json 里，用系统密钥库（safeStorage）加密；系统不支持加密时退化为明文'">
           <div class="key-wrap">
             <KeyRound :size="13" />
             <input

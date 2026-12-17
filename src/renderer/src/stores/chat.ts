@@ -162,38 +162,6 @@ export const useChatStore = defineStore('chat', () => {
     context.value = ctx
   }
 
-  /**
-   * 把检索命中（SearchHit）转成出处（Citation）。
-   * 断代问答模式：回答前先检索，把命中位置作为"回答带出处"。
-   */
-  function hitsToCitations(
-    hits: { carrierId: string; location: string; snippet: string }[]
-  ): Citation[] {
-    return hits.map((h) => ({ carrierId: h.carrierId, location: h.location, note: h.snippet }))
-  }
-
-  /** 按模式构造回答的出处列表 */
-  async function buildCitations(m: ChatMode, prompt: string): Promise<Citation[]> {
-    const services = useServices()
-    if (m === 'qa') {
-      // 断代问答：真实检索（全文 + 语义）
-      const hits = await services.storage.searchCarriers(prompt)
-      return hitsToCitations(hits.slice(0, 3))
-    }
-    if (m === 'navigate') {
-      // 导航模式：链路终点（蒸汽机）相关的引用载体
-      return [
-        { carrierId: 'c-book-steam', location: 'P1', note: '蒸汽机原理总论' },
-        { carrierId: 'c-book-metallurgy', location: 'P88', note: '金属材料与连杆' }
-      ]
-    }
-    // 策展补漏：缺口的关联载体
-    return [
-      { carrierId: 'c-audio-iron', location: '01:10', note: '鼓风与风箱口述' },
-      { carrierId: 'c-web-charcoal', location: '§2', note: '燃料与高温来源' }
-    ]
-  }
-
   /** 发送一条消息（触发流式回答） */
   async function send(prompt: string): Promise<void> {
     if (!user.value || !activeConversationId.value) return
@@ -223,29 +191,51 @@ export const useChatStore = defineStore('chat', () => {
       if (idx >= 0) conversations.value[idx] = conv
     }
 
-    // 2. 流式生成回答
+    // 2. 流式生成回答（第 14 期起：真实模型经主进程 IPC 调用，出处随结果返回）
     streaming.value = true
     streamingText.value = ''
     const history = messages.value.filter((m) => m.id !== userMsg.id) // 传历史（不含本条）
-    const full = await services.ai.chat(mode.value, text, context.value ?? undefined, history, (delta) => {
-      streamingText.value += delta
-    })
+    const requestId = genId('ai')
+    try {
+      const result = await services.ai.chat(
+        {
+          requestId,
+          mode: mode.value,
+          prompt: text,
+          context: context.value ?? undefined,
+          history
+        },
+        (delta) => {
+          streamingText.value += delta
+        }
+      )
 
-    // 3. 构造出处并落 assistant 消息
-    const citations = await buildCitations(mode.value, text)
-    const assistantMsg: ChatMessage = {
-      id: genId('m'),
-      conversationId: activeConversationId.value,
-      role: 'assistant',
-      content: full,
-      citations,
-      createdAt: new Date().toISOString()
+      // 3. 落 assistant 消息（出处来自结果；Mock 兜底时也有预设出处）
+      const assistantMsg: ChatMessage = {
+        id: genId('m'),
+        conversationId: activeConversationId.value,
+        role: 'assistant',
+        content: result.content,
+        citations: result.citations,
+        createdAt: new Date().toISOString()
+      }
+      messages.value.push(assistantMsg)
+      await services.storage.saveMessage(assistantMsg)
+    } catch (e) {
+      // AI 失败要如实报错，不能把半截内容当成完整回答落库
+      const message = e instanceof Error ? e.message : String(e)
+      error.value = message
+      messages.value.push({
+        id: genId('m'),
+        conversationId: activeConversationId.value,
+        role: 'assistant',
+        content: `（AI 调用失败：${message}）`,
+        createdAt: new Date().toISOString()
+      })
+    } finally {
+      streaming.value = false
+      streamingText.value = ''
     }
-    messages.value.push(assistantMsg)
-    await services.storage.saveMessage(assistantMsg)
-
-    streaming.value = false
-    streamingText.value = ''
   }
 
   /** 打开出处内嵌预览（citationClick='preview' 时点击出处先弹预览） */

@@ -1,12 +1,14 @@
 /**
- * Mock AI 服务。
+ * Mock AI 服务（渲染层兜底）。
  *
- * 用预设模板模拟三种模式的回答，并流式逐段返回（模拟"一个字一个字蹦"）。
- * 后续接真实模型（云端 API → 本地 Ollama）时替换此实现。
+ * 第 14 期起 AI 真实现搬到了主进程（`src/main/ai/`），这个 Mock 只在
+ * 没有主进程桥接时兜底（比如直接用浏览器开渲染层页面）。
+ * 契约与主进程一致：chat(request, onDelta) → { content, citations, model }。
  */
 
-import type { AiService, StreamCallback } from '@/services/ai'
-import type { AiContext, ChatMode, ChatMessage } from '@shared/types/chat'
+import type { AiService, AiChatRequest, AiChatResult } from '@shared/contracts/ai'
+import type { ChatMode } from '@shared/types/chat'
+import type { Citation } from '@shared/types/carrier'
 
 /** 延迟一小段再逐段返回，模拟真实流式节奏 */
 function delay(ms: number): Promise<void> {
@@ -14,13 +16,10 @@ function delay(ms: number): Promise<void> {
 }
 
 /** 按模式返回预设回答 */
-function answerFor(mode: ChatMode, prompt: string, context?: AiContext): string {
-  const ctxNote = context?.nodeId
-    ? `（你正在看节点 ${context.nodeId}${context.location ? '，位置 ' + context.location : ''}）`
-    : ''
+function answerFor(mode: ChatMode, prompt: string): string {
   switch (mode) {
     case 'navigate':
-      return `这是从零到目标的可行链路${ctxNote}：\n` +
+      return `这是从零到目标的可行链路：\n` +
         `1. 取火（L0）——先掌握生火\n` +
         `2. 木炭烧制（L0）——获得高温燃料\n` +
         `3. 冶铁（L1）——炼出铁材\n` +
@@ -34,24 +33,35 @@ function answerFor(mode: ChatMode, prompt: string, context?: AiContext): string 
         `建议补一本《风箱与鼓风装置》或相关视频。`
     case 'qa':
     default:
-      return `关于「${prompt}」，据火种库检索：${ctxNote}\n` +
+      return `关于「${prompt}」，据火种库检索：` +
         `淬火让铁变硬，是因为烧红的铁快速冷却时内部形成更硬的马氏体组织。` +
         `详见《冶金原理》P156 与《冶铁工艺口述史》01:10。`
   }
 }
 
+/** 按模式给预设出处（演示数据） */
+function citationsFor(mode: ChatMode): Citation[] {
+  if (mode === 'navigate') {
+    return [
+      { carrierId: 'c-book-steam', location: 'P1', note: '蒸汽机原理总论' },
+      { carrierId: 'c-book-metallurgy', location: 'P88', note: '金属材料与连杆' }
+    ]
+  }
+  if (mode === 'curate') {
+    return [
+      { carrierId: 'c-audio-iron', location: '01:10', note: '鼓风与风箱口述' },
+      { carrierId: 'c-web-charcoal', location: '§2', note: '燃料与高温来源' }
+    ]
+  }
+  return [
+    { carrierId: 'c-book-metallurgy', location: 'P156', note: '淬火与马氏体' }
+  ]
+}
+
 export function createMockAi(): AiService {
   return {
-    async chat(
-      mode: ChatMode,
-      prompt: string,
-      context?: AiContext,
-      history?: ChatMessage[],
-      onDelta?: StreamCallback
-    ): Promise<string> {
-      // 本 Mock 暂不消费 history，仅保留参数占位（真实实现会用它做多轮）
-      void history
-      const full = answerFor(mode, prompt, context)
+    async chat(request: AiChatRequest, onDelta?: (delta: string) => void): Promise<AiChatResult> {
+      const full = answerFor(request.mode, request.prompt)
 
       // 流式：按小块逐段推送
       if (onDelta) {
@@ -61,7 +71,10 @@ export function createMockAi(): AiService {
           await delay(12)
         }
       }
-      return full
+      return { content: full, citations: citationsFor(request.mode), model: 'mock' }
+    },
+    async cancel(): Promise<void> {
+      // Mock 无需取消（流式很快跑完）
     }
   }
 }

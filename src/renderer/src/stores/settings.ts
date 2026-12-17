@@ -144,9 +144,9 @@ export const useSettingsStore = defineStore('settings', () => {
     await savePrefs()
   }
 
-  /** 测试 AI 接线 */
+  /** 测试 AI 接线（用表单当前值测，不要求先保存） */
   async function testAi(): Promise<void> {
-    testResult.value = await useServices().settings.testAi()
+    testResult.value = await useServices().settings.testAi(appSettings.value.ai)
   }
 
   /** 测试存储路径 */

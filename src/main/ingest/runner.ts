@@ -27,6 +27,7 @@ import { DocumentRepo } from '../storage/documents'
 import { objectFilePath } from '../storage/objects'
 import { indexCarrier } from '../storage/searchIndex'
 import { transcribeFile, saveTranscript, type TranscribeOptions } from './transcribe'
+import { getCurrentSettings } from '../settings/service'
 import { paginateText } from './paginate'
 import { extractPdf } from './pdf'
 import { extractEpub } from './epub'
@@ -46,15 +47,20 @@ const STAGE_IMPLEMENTED: Record<IngestStage, boolean> = {
 }
 
 /**
- * 转写默认参数（第 13 期先用固定值跑通链路）。
- * 设置页的「转写引擎」面板目前仍是内存 Mock（未落盘到主进程），
- * 等设置持久化接入后再由这里读取；先固定成 CPU + small + 自动语言，
- * 与本机实际能力（GTX 1650 显存不足 → 走 CPU）一致。
+ * 转写参数（第 14 期起从整机设置读取；设置页改什么就用什么）。
+ * 读不到设置时退回 CPU + small + 自动语言（与本机实际能力一致）。
  */
-const DEFAULT_TRANSCRIBE_OPTIONS: TranscribeOptions = {
-  modelSize: 'small',
-  device: 'cpu',
-  language: 'auto'
+function transcribeOptionsFromSettings(): TranscribeOptions {
+  try {
+    const t = getCurrentSettings().transcription
+    return {
+      modelSize: t.modelSize,
+      device: t.device,
+      language: t.language
+    }
+  } catch {
+    return { modelSize: 'small', device: 'cpu', language: 'auto' }
+  }
 }
 
 /** 模拟每一步的耗时（真实解析很快，但让界面进度条有过程感） */
@@ -340,7 +346,7 @@ export class IngestRunner {
     if (!filePath || !existsSync(filePath)) throw new Error('原文件在对象仓里找不到了')
 
     onProgress(0.02)
-    const transcript = await transcribeFile(filePath, DEFAULT_TRANSCRIBE_OPTIONS, (p) =>
+    const transcript = await transcribeFile(filePath, transcribeOptionsFromSettings(), (p) =>
       onProgress(0.02 + p * 0.96)
     )
     transcript.carrierId = task.carrierId

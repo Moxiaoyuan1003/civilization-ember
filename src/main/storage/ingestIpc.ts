@@ -45,7 +45,7 @@ export function getIngestService(): IngestServiceImpl | null {
  * 抽成一个函数是为了避免三份几乎相同的 IPC 代码——
  * 那种重复最容易出现"改了一处忘了另两处"。
  */
-function registerInvoker(
+export function registerInvoker(
   channel: string,
   methods: readonly string[],
   getTarget: () => Record<string, unknown>,

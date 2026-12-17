@@ -2,6 +2,7 @@ import { app, shell, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
 import { registerStorageIpc } from './storage/ipc'
 import { registerIngestIpc, getIngestService } from './storage/ingestIpc'
+import { registerSettingsAiIpc } from './storage/settingsAiIpc'
 import { closeStorage } from './storage/database'
 import { getDataPaths } from './storage/paths'
 import { registerObjectScheme, registerObjectProtocol } from './storage/objectProtocol'
@@ -80,6 +81,9 @@ app.whenReady().then(() => {
     registerStorageIpc()
     // 摄取与文档服务依赖同一个数据库连接，必须在存储之后注册
     registerIngestIpc()
+    // 设置与 AI：设置落 settings.json（API Key 用 safeStorage 加密），
+    // AI 在主进程调真模型，流式增量经 ai:stream 事件推给渲染层
+    registerSettingsAiIpc()
     // 自定义协议：让页面能用 ember-object://media/<hash> 引用对象仓里的文件
     registerObjectProtocol()
     // eslint-disable-next-line no-console

@@ -22,23 +22,24 @@ export function createMockSettings(): SettingsService {
       settings = structuredClone(next)
     },
 
-    async testAi(): Promise<{ ok: boolean; message: string }> {
+    async testAi(aiSettings?: import('@shared/types/settings').AiSettings): Promise<{ ok: boolean; message: string }> {
+      const ai = aiSettings ?? settings.ai
       // 模拟测试：按提供方给出不同结果
-      if (settings.ai.provider === 'mock') {
+      if (ai.provider === 'mock') {
         return { ok: true, message: '本地假实现可用（不联网，返回预置回答）' }
       }
-      if (!settings.ai.apiKey.trim()) {
+      if (!ai.apiKey.trim()) {
         return { ok: false, message: '未填写 API Key，无法连接云端服务' }
       }
-      if (settings.ai.provider === 'cloud') {
+      if (ai.provider === 'cloud') {
         return {
           ok: true,
-          message: `已配置云端服务：${settings.ai.baseUrl}（模型 ${settings.ai.model}）`
+          message: `已配置云端服务：${ai.baseUrl}（模型 ${ai.model}）`
         }
       }
       return {
         ok: true,
-        message: `已配置本地模型：${settings.ai.baseUrl}（模型 ${settings.ai.model}）`
+        message: `已配置本地模型：${ai.baseUrl}（模型 ${ai.model}）`
       }
     },
 

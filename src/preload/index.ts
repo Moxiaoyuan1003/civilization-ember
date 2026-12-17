@@ -53,7 +53,28 @@ const api = {
     method: string,
     args: unknown[]
   ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> =>
-    ipcRenderer.invoke('document:invoke', method, args)
+    ipcRenderer.invoke('document:invoke', method, args),
+  /** 调用主进程设置服务（整机设置读写 / 测试连接） */
+  settingsInvoke: (
+    method: string,
+    args: unknown[]
+  ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> =>
+    ipcRenderer.invoke('settings:invoke', method, args),
+  /** 调用主进程 AI 服务（问答；流式增量走 aiOnStream） */
+  aiInvoke: (
+    method: string,
+    args: unknown[]
+  ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> =>
+    ipcRenderer.invoke('ai:invoke', method, args),
+  /**
+   * 订阅 AI 流式事件；返回取消订阅函数。
+   * 注意：回调里只转交事件对象，渲染层按 requestId 自行分发。
+   */
+  aiOnStream: (cb: (event: unknown) => void): (() => void) => {
+    const listener = (_event: unknown, payload: unknown): void => cb(payload)
+    ipcRenderer.on('ai:stream', listener)
+    return () => ipcRenderer.removeListener('ai:stream', listener)
+  }
 }
 
 contextBridge.exposeInMainWorld('ember', api)
