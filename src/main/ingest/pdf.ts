@@ -68,6 +68,14 @@ interface PageText {
 /** 少于这个字数就当"没有文字层"（有些扫描件每页只有一个页码或水印） */
 const MIN_CHARS_PER_PAGE = 12
 
+/**
+ * 扫描页（没有文字层）的占位说明。
+ *
+ * 第 15 期接 OCR 后，`ocr.ts` 会认出带这句占位的页并替换成识别文字；
+ * 识别不出来时仍保留这句，让用户知道"这一页要文字识别"。
+ */
+export const OCR_PLACEHOLDER = '（这一页是图片，没有文字层——需要文字识别才能读）'
+
 /** 若这行是标题就返回干净标题，否则 null */
 function headingOf(line: string): string | null {
   if (!isHeading(line)) return null
@@ -170,7 +178,7 @@ export async function extractPdf(
         pages.push({
           pageNo: i,
           chapter,
-          paragraphs: ['（这一页是图片，没有文字层——需要文字识别才能读，第 15 期接入）']
+          paragraphs: [OCR_PLACEHOLDER]
         })
       } else {
         // 页内第一个标题行切换章节

@@ -31,6 +31,8 @@ import { getCurrentSettings } from '../settings/service'
 import { paginateText } from './paginate'
 import { extractPdf } from './pdf'
 import { extractEpub } from './epub'
+import { OCR_PLACEHOLDER } from './pdf'
+import { ocrPdf, ocrImageFile } from './ocr'
 import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
@@ -38,7 +40,7 @@ import { existsSync } from 'node:fs'
 const STAGE_IMPLEMENTED: Record<IngestStage, boolean> = {
   queued: true,
   parsing: true, // 第 10 期：TXT/MD/PDF/EPUB/网页全支持
-  ocr: false, // 第 15 期
+  ocr: true, // 第 15 期：扫描版 PDF 页 + 图片载体
   transcribing: true, // 第 13 期：faster-whisper 侧车
   indexing: true, // 正文驱动的关键词索引（第 12 期升级为倒排 + BM25）
   treeing: false, // 第 16 期（且只做"AI 建议、人确认"）
@@ -206,6 +208,13 @@ export class IngestRunner {
         )
         break
       }
+      case 'ocr': {
+        // 第 15 期：扫描版 PDF 页 / 图片载体 → 文字识别（Windows 内置 OCR 侧车）。
+        await this.doOcr(task, (p) =>
+          this.patch(id, { progress: stageProgress(stagesForType(task.carrierType), stage, p) })
+        )
+        break
+      }
       case 'indexing': {
         // 第 12 期：建立全文倒排索引（中文 bigram + BM25）。
         // 先清掉该载体的旧索引再重建，保证重复摄取/重新解析后结果一致。
@@ -288,10 +297,22 @@ export class IngestRunner {
         onProgress(0.1 + r * 0.85)
       )
       if (!result.doc) {
-        // 整本都是扫描页：如实报"需要 OCR"，别给用户一本白页书
-        throw new Error(
-          `这是一本扫描版 PDF（${result.totalPages} 页里 ${result.scannedPages} 页没有文字层）：需要文字识别才能读，第 15 期接入`
-        )
+        // 整本都是扫描页：先存一份占位文档，交给后面的 ocr 阶段识别。
+        // 不在这里抛错——否则整本扫描件根本走不到 ocr 阶段。
+        const pages = Array.from({ length: result.totalPages }, (_, i) => ({
+          pageNo: i + 1,
+          chapter: '正文',
+          paragraphs: [OCR_PLACEHOLDER]
+        }))
+        this.docs.save({
+          carrierId: task.carrierId,
+          title: task.carrierTitle,
+          pages,
+          toc: [{ title: '正文', pageNo: 1, pageCount: result.totalPages }]
+        })
+        this.noteParsed(task.carrierId, result.totalPages, result.scannedPages)
+        onProgress(1)
+        return
       }
       this.docs.save(result.doc)
       this.noteParsed(task.carrierId, result.doc.pages.length, result.scannedPages)
@@ -365,12 +386,70 @@ export class IngestRunner {
     }
   }
 
+  /**
+   * 真 OCR（第 15 期）：
+   * - 扫描版 PDF：只识别没有文字层的页，写回 documents；
+   * - 图片载体：图片本身就是一页书，识别后生成单页文档。
+   *
+   * 边界：识别不出文字时保留占位说明（不假装成功），note 里如实写。
+   */
+  private async doOcr(task: IngestTask, onProgress: (p: number) => void): Promise<void> {
+    const row = this.db.get(`SELECT * FROM carriers WHERE id = ?`, [task.carrierId]) as
+      | Record<string, string | number | null>
+      | null
+    if (!row) throw new Error('载体不存在')
+
+    const format = String(row.format ?? '').toLowerCase()
+    const objectHash = row.object_hash === null ? null : String(row.object_hash)
+    if (!objectHash) throw new Error('这个载体没有原文件（演示数据），无法文字识别')
+    const filePath = objectFilePath(objectHash)
+    if (!filePath || !existsSync(filePath)) throw new Error('原文件在对象仓里找不到了')
+
+    const isImage = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(format)
+    if (isImage) {
+      const doc = await ocrImageFile(task.carrierId, filePath, task.carrierTitle, (p) =>
+        onProgress(0.02 + p * 0.96)
+      )
+      this.docs.save(doc)
+      onProgress(1)
+      this.noteOcr(task.carrierId, doc.pages.length)
+      return
+    }
+
+    if (format === 'pdf') {
+      const existing = this.docs.get(task.carrierId)
+      if (!existing) throw new Error('PDF 还没有解析出文档，无法文字识别')
+      const doc = await ocrPdf(task.carrierId, filePath, existing, (p) =>
+        onProgress(0.02 + p * 0.96)
+      )
+      this.docs.save(doc)
+      onProgress(1)
+      this.noteOcr(task.carrierId, doc.pages.length)
+      return
+    }
+
+    // 其它格式没有需要 OCR 的内容：阶段直接通过，不假装做了识别
+    onProgress(1)
+  }
+
+  /** OCR 完成后把规模写进 carriers.description */
+  private noteOcr(carrierId: string, pageCount: number): void {
+    try {
+      this.db.run(`UPDATE carriers SET description = ? WHERE id = ?`, [
+        `已文字识别 ${pageCount} 页`,
+        carrierId
+      ])
+    } catch (err) {
+      console.error('[ingest] 写文字识别说明失败：', err)
+    }
+  }
+
   /** 把解析结果的规模写进 carriers.description，图书馆列表能直接看出来 */
   private noteParsed(carrierId: string, pageCount: number, scannedPages: number): void {
     try {
       const note =
         scannedPages > 0
-          ? `已解析 ${pageCount} 页（其中 ${scannedPages} 页是扫描图，暂未识别）`
+          ? `已解析 ${pageCount} 页（其中 ${scannedPages} 页是扫描图，待文字识别）`
           : `已解析 ${pageCount} 页`
       this.db.run(`UPDATE carriers SET description = ? WHERE id = ?`, [note, carrierId])
     } catch (err) {
@@ -458,7 +537,7 @@ export class IngestRunner {
 const SKIP_NOTE: Record<IngestStage, string> = {
   queued: '排队中',
   parsing: '解析',
-  ocr: '文字识别（第 15 期接入）',
+  ocr: '文字识别',
   transcribing: '音视频转写',
   indexing: '建立索引',
   treeing: '自动入树（第 16 期接入）',
