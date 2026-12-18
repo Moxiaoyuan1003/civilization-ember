@@ -249,6 +249,14 @@ function loadCanvas(): {
     toBuffer: (t: string) => Uint8Array
   }
 } {
+  // 第 17 期：打包后 node_modules 会被拍平，@napi-rs/canvas 可能已经在顶层；
+  // 先按普通依赖 require，找不到再退回 pdfjs-dist 相邻目录（pnpm 开发态布局）。
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('@napi-rs/canvas') as ReturnType<typeof loadCanvas>
+  } catch {
+    /* 继续尝试相邻目录 */
+  }
   const pkg = require.resolve('pdfjs-dist/package.json') as string
   const canvasDir = join(dirname(pkg), '..', '@napi-rs', 'canvas')
   try {

@@ -19,7 +19,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import type { Database } from 'node-sqlite3-wasm'
 import { getDataPaths, ensureDataDirs } from '../storage/paths'
@@ -114,12 +114,17 @@ export async function storeFile(sourcePath: string): Promise<StoredObject> {
   }
 
   await mkdir(dirname(target), { recursive: true })
-  await copyFile(sourcePath, target)
-  // 复制后核对大小，防止磁盘写满导致的半截文件被当成正常对象
-  const copied = await stat(target)
+  // 第 17 期：先复制到同目录临时文件，核对大小后再改名到最终路径。
+  // 这样复制到一半崩溃/断电时，目标路径不会出现一个"看起来存在但只有半截"的对象，
+  // 下次导入也不会误以为它已经在了（existsSync 会跳过）。
+  const tmp = `${target}.${process.pid}.tmp`
+  await copyFile(sourcePath, tmp)
+  const copied = await stat(tmp)
   if (copied.size !== sourceStat.size) {
+    await rm(tmp, { force: true })
     throw new Error(`复制不完整：期望 ${sourceStat.size} 字节，实际 ${copied.size} 字节`)
   }
+  await rename(tmp, target)
 
   return { hash, size: copied.size, ext, relPath }
 }
@@ -139,7 +144,10 @@ export async function storeBuffer(data: Uint8Array, ext: string): Promise<Stored
   }
 
   await mkdir(dirname(target), { recursive: true })
-  await writeFile(target, data)
+  // 第 17 期：同样先写临时文件再改名，避免半截对象被当成已存在
+  const tmp = `${target}.${process.pid}.tmp`
+  await writeFile(tmp, data)
+  await rename(tmp, target)
   return { hash, size: data.byteLength, ext, relPath }
 }
 

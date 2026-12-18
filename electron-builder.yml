@@ -1,0 +1,68 @@
+# electron-builder 打包配置（第 17 期）
+#
+# 为什么单独放一个 yml：打包是"发布"相关的事，跟应用代码无关；
+# 放 package.json 的 build 字段会把本来只有 30 行的 package.json 撑到上百行。
+#
+# 几个关键取舍（踩过坑的地方都写在注释里）：
+# 1. **侧车脚本走 extraResources**：OCR 的 ocr_sidecar.ps1 与转写的 whisper_sidecar.py
+#    不在 JS 产物里（主进程是按 `process.resourcesPath` 找它们的），必须额外拷进
+#    `resources/`，否则装完 exe 一用 OCR 就报"找不到侧车脚本"。
+# 2. **pdfjs-dist / @napi-rs/canvas / node-sqlite3-wasm 从 asar 里解包**：
+#    - pdfjs 用 `import()` 动态加载 `.mjs`，ESM 加载器读不了 asar 里的文件；
+#    - @napi-rs/canvas 带原生 `.node`（还有 icudtl.dat），原生模块必须在真实磁盘上；
+#    - node-sqlite3-wasm 读 `node-sqlite3-wasm.wasm`，解包后最稳。
+# 3. **不重建原生模块**：@napi-rs/canvas 是预编译二进制，没有 node-gyp 步骤，
+#    `npmRebuild: false` 能省掉一次没必要的编译尝试（没装 VS 构建工具时会直接报错）。
+# 4. **产物目录 release/**：已在 .gitignore 里，不会把安装包提交进仓库。
+
+appId: com.civilizationember.desktop
+productName: Civilization Ember
+# 中文名只用于展示；可执行文件名/安装目录用英文，避免某些 Windows 环境下
+# 非 ASCII 路径在 NSIS 与命令行里出问题
+executableName: civilization-ember
+copyright: Copyright © 2026 ember
+
+directories:
+  output: release
+  buildResources: build
+
+# 只把构建产物与 package.json 打进去；源码不打包（用户不需要看到 .ts）
+files:
+  - out/**/*
+  - package.json
+
+# 侧车脚本与它们依赖的运行时资源
+extraResources:
+  - from: src/main/ingest/ocr_sidecar.ps1
+    to: ocr_sidecar.ps1
+  - from: src/main/ingest/whisper_sidecar.py
+    to: whisper_sidecar.py
+
+# 需要真实文件系统路径的模块（原因见文件头注释）
+asarUnpack:
+  - node_modules/pdfjs-dist/**
+  - node_modules/@napi-rs/canvas/**
+  - node_modules/@napi-rs/canvas-*/**
+  - node_modules/node-sqlite3-wasm/**
+
+# 没有需要 node-gyp 编译的依赖，跳过重建
+npmRebuild: false
+buildDependenciesFromSource: false
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: civilization-ember-${version}-setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 文明火种
+  # 卸载时保留用户数据（%APPDATA%\civilization-ember），别把书弄丢了
+  deleteAppDataOnUninstall: false

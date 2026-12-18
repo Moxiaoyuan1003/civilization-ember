@@ -176,6 +176,17 @@ pnpm typecheck    # 类型检查（tsc + vue-tsc）
 pnpm preview      # 预览构建产物
 ```
 
+```bash
+pnpm pack         # 只打目录版（release/win-unpacked，调试用）
+pnpm dist         # 打 Windows 安装包（release/civilization-ember-0.1.0-setup.exe）
+```
+
+> 打包产物在 `release/`（已在 `.gitignore` 里，不入库）。
+> 安装包没做代码签名，首次安装 Windows 会弹"未知发布者"，点"更多信息 → 仍要运行"即可。
+>
+> 打包时若 `release/win-unpacked` 正被上次打开的窗口占用，会报
+> `EBUSY: resource busy or locked`——先关掉正在跑的 `civilization-ember.exe` 再打。
+
 > **Windows 用户注意**
 >
 > 如果你的终端环境里预设了 `ELECTRON_RUN_AS_NODE=1`（某些 Electron 应用会把它泄漏给子进程），
@@ -195,22 +206,36 @@ pnpm preview      # 预览构建产物
 ```
 civilization-ember/
 ├─ src/
-│  ├─ main/index.ts            # 主进程：窗口、IPC、窗口控制
+│  ├─ main/                    # 主进程：窗口、IPC、真实现
+│  │  ├─ index.ts              # 入口：单实例锁、日志、窗口
+│  │  ├─ logger.ts             # 日志落盘（logs/main-YYYY-MM-DD.log）
+│  │  ├─ ai/                   # AI 服务（SSE 流式、提示词、三模式）
+│  │  ├─ ingest/               # 摄取流水线（解析 / 转写 / OCR / 入树建议 / 侧车）
+│  │  ├─ settings/             # settings.json（API Key 走 safeStorage 加密）
+│  │  └─ storage/              # SQLite 存储、对象仓、备份与恢复、检索索引
 │  ├─ preload/                 # 安全桥接层（contextBridge，逐项显式暴露）
+│  ├─ shared/                  # 三进程共用：契约、类型、纯函数、种子数据
+│  │  ├─ contracts/            # 八个服务的接口契约（唯一签名真相）
+│  │  ├─ types/                # 领域模型
+│  │  ├─ lib/                  # 纯函数（缺口检测、布局等）
+│  │  └─ seed/                 # 首次启动的演示数据
 │  └─ renderer/
 │     ├─ public/media/         # 音视频素材（打包时原样拷贝）
+│     ├─ public/pdfjs/         # pdf.js 的 cmaps / 字体 / wasm（中文不乱码靠它）
 │     └─ src/
-│        ├─ types/             # 全部 TS 类型定义（领域模型的唯一真相）
-│        ├─ services/          # 服务接口层（纯接口，不含实现）
+│        ├─ services/          # 服务接口层（纯接口 + IPC 薄代理）
 │        │  └─ graph/g6.ts     # G6 适配器（可替换）
-│        ├─ mocks/             # Mock 实现 + 假数据（当前装配的就是这套）
+│        ├─ mocks/             # Mock 实现 + 假数据（无 AI / 无侧车时的兜底）
 │        ├─ stores/            # Pinia：每页一个 store
 │        ├─ components/        # 按页面分目录的组件
 │        ├─ pages/             # 页面（只负责组装，不含业务逻辑）
 │        ├─ composables/       # 跨组件交互逻辑
-│        ├─ lib/               # 纯函数（格式化、缺口检测、布局算法）
+│        ├─ lib/               # 渲染层纯函数
 │        └─ assets/            # 设计系统 CSS + 本地封面
+├─ build/                      # 打包资源（icon.ico / icon.png）
+├─ scripts/make-icon.cjs       # 用 canvas 现画图标
 ├─ docs/screenshots/
+├─ electron-builder.yml        # 安装包配置（NSIS）
 ├─ electron.vite.config.ts
 └─ package.json
 ```
@@ -272,12 +297,11 @@ AI 只负责两件事：回答问题和自动建树。所以 AI 层是一个接�
 
 ## 当前状态（重要）
 
-**这是一版能真吃进文件、真检索、真转写、真 AI 对话的知识库应用。**
-只差打包成安装包（第 17 期）。
+**这是一版能真吃进文件、真检索、真转写、真 AI 对话，并且已经能装进 Windows 的知识库应用。**
 
 | 已完成 | 未完成 |
 |---|---|
-| ✅ 八个页面全部可运行、可交互 | ❌ 还没打成 exe 安装包 |
+| ✅ 八个页面全部可运行、可交互 | ❌ 还没做代码签名（安装时 Windows 会提示"未知发布者"） |
 | ✅ 技术树、阅读器、播放器、AI 对话全部走通 | |
 | ✅ 技术树接上真数据（引用回链 + 真缺口检测 + 入树建议） | |
 | ✅ 音视频真能播放（素材是现做的） | |
@@ -289,6 +313,7 @@ AI 只负责两件事：回答问题和自动建树。所以 AI 层是一个接�
 | ✅ **全文检索是自建倒排 + BM25**（中文 bigram，能按页/按句跳） | |
 | ✅ **音视频能转写成带时间戳的字幕**（faster-whisper 侧车） | |
 | ✅ **AI 真接模型**（流式 + 三模式 + 真实检索出处） | |
+| ✅ **打成 Windows 安装包**（NSIS，装完有桌面/开始菜单快捷方式，卸载不留脏数据） | |
 | ✅ 类型检查与构建零报错 | |
 
 关于第 8 期做了什么：
@@ -402,6 +427,33 @@ AI 只负责两件事：回答问题和自动建树。所以 AI 层是一个接�
 - **采纳会真落库**：补引用时去重追加 `citations`；新建节点连带 `tech_edges` 前置边；
   同一建议重复采纳幂等，采纳后建议标 `accepted` 不再出现
 
+关于第 17 期做了什么：
+
+- **打包成 Windows 安装包**：`electron-builder`（NSIS），`pnpm dist` 产出
+  `release/civilization-ember-0.1.0-setup.exe`（约 115MB）。安装可选目录、
+  生成桌面与开始菜单快捷方式（`文明火种`）、卸载时**保留数据目录**
+  （`%APPDATA%\civilization-ember\` 里的库和对象仓不会因为重装/卸载丢掉）
+- **两个侧车脚本跟着安装包走**：`ocr_sidecar.ps1`、`whisper_sidecar.py` 被
+  `extraResources` 复制到安装目录 `resources/` 下，打包后按 `process.resourcesPath`
+  找到；`@napi-rs/canvas` / `pdfjs-dist` / `node-sqlite3-wasm` 走 `asarUnpack`
+  解包到 `app.asar.unpacked`（原生模块和 wasm 在 asar 里读不了）
+- **打包后实测**：静默安装到临时目录 → 启动 → 走 CDP 探针确认窗口起来了、
+  路由到首页、`window.ember` 桥齐全、`storageInvoke('listCarriers')` 返回 10 条
+  载体、控制台无报错 → 卸载后快捷方式与安装目录都清干净
+- **容错（第 17 期的另一半）**：
+  - **单实例锁**：双击两次只开一个窗口，第二次把已有窗口唤到前台——两个进程
+    同开一个 WASM SQLite 库会锁死或写坏
+  - **日志落盘**：`logs/main-YYYY-MM-DD.log`（超过 2MB 滚动），启动时接管 console
+    并装 `uncaughtException` / `unhandledRejection` 兜底——打包后没有终端可看，
+    出问题只能靠这个文件
+  - **数据库完整性校验 + 自动恢复**：启动先 `PRAGMA integrity_check`，坏库改名
+    `ember.db.corrupt-<时间戳>` 留证，再从 `backups/` 里最新的健康备份恢复；
+    没有备份就重建空库并重新播种（原坏文件留着，不销毁证据）
+  - **迁移前与每次启动各留一份备份**（保留最近 5 份）：迁移把结构改坏了能退回去
+  - **原子写**：`settings.json` 与对象仓都改成"先写临时文件、核对后改名"，
+    断电/崩溃不会留下半个配置或半截对象被下次当成"已经在了"
+  - **AI 流式空闲超时**：60 秒没新数据就报错，不让界面永远停在"思考中"
+
 现在**可以**做的事：逛界面、加书签、把 `.txt` / `.md` / `.pdf` / `.epub` / 网页 /
 音视频丢进去，几秒到几分钟后能在图书馆看到它、在阅读器里带目录真读完（PDF 保原版式）、
 在播放器里带字幕真听完，关掉再开它还在，还能全文搜到它并点结果跳到那一页/那一句。
@@ -410,6 +462,8 @@ AI 已经能接真模型（第 14 期）：在设置里填 API Key（DeepSeek / 
 或在本地跑 Ollama 等；三种模式（导航 / 断代问答 / 策展补漏）会带真实检索材料与出处。
 技术树现在也接真数据了（第 16 期）：出处可点开预览/跳转、缺口是真检测出来的、
 新载体会有入树建议等你确认。
+第 17 期之后**可以直接装到 Windows 上用**（`release/civilization-ember-0.1.0-setup.exe`），
+数据目录、日志、备份都在 `%APPDATA%\civilization-ember\` 里。
 没有 Key 时仍可用内置 mock 跑通界面。
 
 ---
@@ -429,7 +483,7 @@ AI 已经能接真模型（第 14 期）：在设置里填 API Key（DeepSeek / 
 | 14 | AI 真接入：真流式 + 三模式提示词 + RAG | ✅ 已完成 |
 | 15 | OCR：扫描版书页识别 | ✅ 已完成 |
 | 16 | 技术树接真数据：引用回链 + 真缺口检测 + 入树建议 | ✅ 已完成 |
-| 17 | 联调 / 压测 / 容错，然后才打包 | ⬜ |
+| 17 | 联调 / 压测 / 容错，然后才打包 | ✅ 已完成 |
 
 三个里程碑：第 8 期末数据不再蒸发；第 12 期末能查到了（离线知识库成立）；
 第 14 期末火种会说话了（Mock 彻底退场）。

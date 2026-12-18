@@ -14,7 +14,14 @@
  */
 
 import { app, safeStorage } from 'electron'
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  renameSync,
+  rmSync
+} from 'node:fs'
 import { join, dirname } from 'node:path'
 import { getDataPaths } from '../storage/paths'
 import type { AppSettings, AiSettings } from '@shared/types/settings'
@@ -107,7 +114,19 @@ function writeSettings(settings: AppSettings): void {
     transcription: settings.transcription,
     storage: settings.storage
   }
-  writeFileSync(file, JSON.stringify(stored, null, 2), 'utf8')
+  const tmp = `${file}.tmp`
+  try {
+    // 第 17 期：原子写——先写临时文件再改名，断电/崩溃时不会留下半个 settings.json
+    writeFileSync(tmp, JSON.stringify(stored, null, 2), 'utf8')
+    renameSync(tmp, file)
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      /* 清理失败不影响抛出原始错误 */
+    }
+    throw err
+  }
   if (!enc.encrypted && apiKey) {
     // eslint-disable-next-line no-console
     console.warn('[settings] safeStorage 不可用，API Key 以明文存入 settings.json')

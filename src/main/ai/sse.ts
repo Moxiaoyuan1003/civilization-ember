@@ -13,6 +13,8 @@
  * @param body 请求体（会强制加 stream:true）
  * @param signal 中止信号（取消用）
  * @param onDelta 增量回调
+ * @param idleTimeoutMs 空闲超时（第 17 期）：超过这么久没收到任何新数据就报错，
+ *   避免服务端挂起时界面永远停在"思考中"（默认 60 秒）
  * @returns 完整回答文本
  */
 export async function streamChatCompletion(
@@ -20,7 +22,8 @@ export async function streamChatCompletion(
   apiKey: string,
   body: unknown,
   signal: AbortSignal,
-  onDelta: (delta: string) => void
+  onDelta: (delta: string) => void,
+  idleTimeoutMs = 60_000
 ): Promise<string> {
   const resp = await fetch(url, {
     method: 'POST',
@@ -44,8 +47,25 @@ export async function streamChatCompletion(
   let full = ''
 
   while (true) {
-    const { done, value } = await reader.read()
+    // 第 17 期：给每次读取加空闲超时。外部取消（signal）照常生效。
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`AI 服务超过 ${Math.round(idleTimeoutMs / 1000)} 秒没有返回新数据`)),
+        idleTimeoutMs
+      )
+    })
+    let done: boolean
+    let value: Uint8Array | undefined
+    try {
+      const chunk = await Promise.race([reader.read(), timeout])
+      done = chunk.done
+      value = chunk.value
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
     if (done) break
+    if (!value) continue
     buffer += decoder.decode(value, { stream: true })
 
     // SSE 以空行分隔事件；逐个事件解析

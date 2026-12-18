@@ -14,9 +14,16 @@
 import { existsSync } from 'node:fs'
 import { Database } from 'node-sqlite3-wasm'
 import { getDataPaths, ensureDataDirs } from './paths'
-import { migrate } from './schema'
+import { migrate, SCHEMA_VERSION } from './schema'
 import { SqliteStorage } from './repository'
 import { indexCarrier } from './searchIndex'
+import {
+  backupDatabase,
+  isDatabaseHealthy,
+  readSchemaVersion,
+  recoverFromBackup
+} from './backup'
+import { logger } from '../logger'
 import {
   mockCarriers,
   mockTranscripts
@@ -49,14 +56,48 @@ export function getStorage(): { db: Database; storage: SqliteStorage } {
   ensureDataDirs()
   const paths = getDataPaths()
   const fresh = !existsSync(paths.dbFile)
+  let isFresh = fresh
 
-  const database = new Database(paths.dbFile)
+  // 第 17 期：打开后先做完整性校验；损坏则改名留证并从最新备份恢复。
+  // 没有可用备份时 recoverFromBackup 会删掉坏库，下面按"全新库"重建。
+  let database = new Database(paths.dbFile)
+  if (!fresh && !isDatabaseHealthy(database)) {
+    // eslint-disable-next-line no-console
+    console.error(`[storage] 数据库完整性校验失败：${paths.dbFile}，尝试从备份恢复`)
+    try {
+      database.close()
+    } catch {
+      /* 关闭失败不影响后续 */
+    }
+    const recovered = recoverFromBackup(paths.dbFile)
+    database = new Database(paths.dbFile)
+    if (recovered) {
+      // eslint-disable-next-line no-console
+      console.log('[storage] 已从备份恢复数据库')
+    } else {
+      // 没有备份 → 空库，按全新库重新播种
+      isFresh = true
+      // eslint-disable-next-line no-console
+      console.warn('[storage] 没有可用备份，已重建空库（原损坏文件已改名留证）')
+    }
+  }
+
+  // 迁移前留一份旧版本备份：迁移把结构改坏了还能退回去
+  const beforeVersion = readSchemaVersion(database)
+  if (!isFresh && beforeVersion > 0 && beforeVersion < SCHEMA_VERSION) {
+    const pre = backupDatabase(paths.dbFile, `pre-v${beforeVersion}`)
+    if (pre) {
+      // eslint-disable-next-line no-console
+      console.log(`[storage] 迁移前已备份：v${beforeVersion} → ${pre}`)
+    }
+  }
+
   migrate(database)
 
   const repo = new SqliteStorage(database)
 
   // 首次建库才播种：有库说明用户已经在用了，不能覆盖
-  if (fresh) {
+  if (isFresh) {
     seedDatabase(database)
     // eslint-disable-next-line no-console
     console.log(`[storage] 首次启动，已写入种子数据：${paths.dbFile}`)
@@ -69,6 +110,13 @@ export function getStorage(): { db: Database; storage: SqliteStorage } {
   // 第 12 期：老库升级后 search_docs 是空的，补建一次全文索引，
   // 否则升级完搜索什么都搜不到（新库则在播种后一起建）。
   backfillSearchIndexIfEmpty(database)
+
+  // 第 17 期：每次成功打开后留一份定期备份（保留最近 5 份）
+  const backup = backupDatabase(paths.dbFile, new Date().toISOString().slice(0, 10))
+  if (backup) {
+    // eslint-disable-next-line no-console
+    console.log(`[storage] 已备份数据库：${backup}`)
+  }
 
   db = database
   storage = repo
